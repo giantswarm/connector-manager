@@ -1,0 +1,10 @@
+# local builds
+/connector-manager
+/connector-manager-linux-*
+/connector-manager-darwin-*
+/build/
+/dist/
+# editor / OS
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,317 @@
+package gitops
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/layout"
+	"github.com/giantswarm/gitops-commit/provenance"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
+	sigsyaml "sigs.k8s.io/yaml"
+
+	"github.com/giantswarm/connector-manager/internal/apperr"
+)
+
+// Directory is the directory connector-manager writes its files to, under the
+// directory the Flux Kustomization builds from (gitops-commit's layout: its
+// own kustomization.yaml, the parent's entry).
+const Directory = "connector-manager"
+
+// ErrGrantRequired is a commit the person has not granted the GitHub App
+// for: the call needs their grant of App, which muster keeps. The MCP answer
+// names App so muster turns it into the App's sign-in. It is an
+// apperr.ErrAuthRequired.
+type ErrGrantRequired struct {
+	// App is the provider App, by muster's name for it.
+	App string
+	// Reason says what the grant is for.
+	Reason string
+}
+
+func (e *ErrGrantRequired) Error() string { return e.Reason }
+
+func (e *ErrGrantRequired) Unwrap() error { return apperr.ErrAuthRequired }
+
+// GitHubUserAccessToken is a GitHub App user access token for one commit,
+// obtained through muster's broker, with the login GET /user answered for it.
+type GitHubUserAccessToken struct {
+	Login string
+	Token string
+}
+
+// GitHubUser fetches the person's GitHub App user access token for one
+// commit.
+type GitHubUser func(context.Context) (*GitHubUserAccessToken, error)
+
+// RemoteFor builds the remote from the person's App user token.
+type RemoteFor func(token string) (Remote, error)
+
+// Committer lands a connector change in the repository Flux applies it, or
+// its namespace, from, as one pull request opened as the person.
+type Committer struct {
+	remote   RemoteFor
+	user     GitHubUser
+	grantApp string
+	// dyn is connector-manager's own client: it reads namespaces,
+	// Kustomizations and GitRepositories, nothing else.
+	dyn dynamic.Interface
+}
+
+// NewCommitter builds a Committer. user fetches the person's user access
+// token for each commit; app is muster's name for the provider App the grant
+// is of, named in refusals. dyn is connector-manager's own client.
+func NewCommitter(remote RemoteFor, app string, user GitHubUser, dyn dynamic.Interface) *Committer {
+	return &Committer{remote: remote, grantApp: app, user: user, dyn: dyn}
+}
+
+// Result is the pull request a commit opened, or, on a dry run, would open.
+type Result struct {
+	Repository string `json:"repository"`
+	Base       string `json:"base"`
+	Directory  string `json:"directory"`
+	// Kustomization is the Flux Kustomization (namespace/name) that applies
+	// the files after the merge.
+	Kustomization string `json:"kustomization"`
+	Branch        string `json:"branch"`
+	Files         []File `json:"files"`
+	// PullRequest is the URL of the pull request opened as the person, empty
+	// on a dry run and when the repository already carries the change.
+	PullRequest string `json:"pullRequest,omitempty"`
+	Number      int    `json:"number,omitempty"`
+	// Author is the GitHub login the pull request is opened as.
+	Author string `json:"author"`
+	// LiveSteps are what the merge alone does not do on the installation.
+	LiveSteps []string `json:"liveSteps,omitempty"`
+}
+
+// File is one file of a commit; Content is shown on a dry run.
+type File struct {
+	Path    string `json:"path"`
+	Action  string `json:"action"`
+	Content string `json:"content,omitempty"`
+}
+
+// Request is one commit: the connector written or removed, in Namespace,
+// and the Flux object that applies it from git now (nil: none, the change
+// goes where the namespace comes from).
+type Request struct {
+	Namespace string
+	Write     *unstructured.Unstructured
+	Remove    *unstructured.Unstructured
+	Owner     *Owner
+	// Verb makes the branch (connector-manager/<verb>-<namespace>-<name>)
+	// and the title; Summary opens the body; Tool names the tool in it.
+	Verb, Summary, Tool string
+	DryRun              bool
+}
+
+func (r Request) object() *unstructured.Unstructured {
+	if r.Write != nil {
+		return r.Write
+	}
+	return r.Remove
+}
+
+// location is where the commit goes.
+type location struct {
+	provenance.Location
+	kustomization string
+	prune         bool
+}
+
+func (l location) directory() layout.Directory {
+	return layout.Directory{Location: l.Location, Name: Directory}
+}
+
+// Commit plans the request against the base branch and opens the pull
+// request as the person (or, on a dry run, answers what it would open).
+// Every refusal is decided before anything is written.
+func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
+	gh, err := c.user(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if gh == nil || gh.Token == "" {
+		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
+	}
+	obj := req.object()
+	loc, err := c.locate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := c.remote(gh.Token)
+	if err != nil {
+		return nil, c.commitError(err)
+	}
+	reachable, err := remote.Reachable(ctx, loc.Repository)
+	if err != nil {
+		return nil, c.commitError(err)
+	}
+	if !reachable {
+		return nil, fmt.Errorf("%w: the GitHub App you granted in muster as %s does not reach %s, where connector %s/%s goes (GitHub answers 404 for a repository the App is not installed on, or that you cannot see): an owner of %s installs the App on it with contents and pull requests read and write, then call again",
+			ErrRepositoryUnavailable, c.grantApp, loc.Repository, obj.GetNamespace(), obj.GetName(), loc.Repository.Owner)
+	}
+	dir := loc.directory()
+	// The file is named after the namespace and the name: a Kustomization may
+	// apply connectors of several namespaces.
+	file := dir.ObjectFile(obj.GetKind(), obj.GetNamespace()+"."+obj.GetName())
+	if err := c.inDirectory(ctx, remote, loc, req, file); err != nil {
+		return nil, err
+	}
+	write := map[string][]byte{}
+	var remove []string
+	if req.Write != nil {
+		raw, err := sigsyaml.Marshal(req.Write.Object)
+		if err != nil {
+			return nil, fmt.Errorf("render connector %s: %w", obj.GetName(), err)
+		}
+		write[file] = raw
+	} else {
+		remove = append(remove, file)
+	}
+	plan, err := layout.Build(ctx, remote, dir, write, remove)
+	if err != nil {
+		return nil, c.commitError(err)
+	}
+	branch := fmt.Sprintf("connector-manager/%s-%s-%s", req.Verb, obj.GetNamespace(), obj.GetName())
+	res := &Result{
+		Repository: loc.Repository.String(), Base: loc.Branch, Directory: dir.Path(),
+		Kustomization: loc.kustomization, Branch: branch, Author: gh.Login,
+	}
+	for _, f := range plan.Files {
+		file := File{Path: f.Path, Action: string(f.Action)}
+		if req.DryRun {
+			file.Content = string(f.Content)
+		}
+		res.Files = append(res.Files, file)
+	}
+	if req.Remove != nil && !loc.prune {
+		res.LiveSteps = append(res.LiveSteps, fmt.Sprintf("Flux does not prune Kustomization %s (spec.prune false): after the merge the connector stays on the installation; delete it then with mode apply", loc.kustomization))
+	}
+	if req.DryRun || !plan.Changed() {
+		return res, nil
+	}
+	title := fmt.Sprintf("feat(connector-manager): %s connector %s/%s", req.Verb, obj.GetNamespace(), obj.GetName())
+	prs, err := commit.Open(ctx, remote, commit.Request{Branch: branch, Title: title, Body: body(req, gh.Login, res)}, []commit.Change{plan.Change()})
+	if err != nil {
+		return nil, c.commitError(err)
+	}
+	for _, pr := range prs {
+		if pr.Repository.String() == res.Repository {
+			res.PullRequest, res.Number = pr.URL, pr.Number
+		}
+	}
+	return res, nil
+}
+
+// inDirectory refuses a change of a connector Flux applies from a file
+// outside connector-manager's directory (a second file would fail the
+// Kustomization's build on the duplicate), and a removal of one that is in
+// no file of the directory: written live, it is removed in mode apply.
+func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location, req Request, file string) error {
+	raw, err := remote.ReadFile(ctx, loc.Repository, loc.Branch, file)
+	switch {
+	case err == nil && raw != nil:
+		return nil
+	case err != nil && !errors.Is(err, commit.ErrFileNotFound):
+		return c.commitError(err)
+	}
+	obj := req.object()
+	switch {
+	case req.Remove != nil && req.Owner == nil:
+		return fmt.Errorf("%w: connector %s/%s is not in %s (no %s on %s): it was written live; delete it with mode apply", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), loc.Repository, file, loc.Branch)
+	case req.Owner != nil:
+		return fmt.Errorf("%w: connector %s/%s is applied from git by %s, but not from %s on %s: change it in the file it is written in", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), req.Owner, file, loc.Branch)
+	}
+	return nil
+}
+
+// locate is where the request goes: the Kustomization that applies the
+// connector, else the one that applies its namespace. Either counts only when
+// its inventory lists the object its label is on (Applying).
+func (c *Committer) locate(ctx context.Context, req Request) (location, error) {
+	owner := req.Owner
+	if owner != nil && owner.Kind == KindHelmRelease {
+		return location{}, fmt.Errorf("%w: the connector is rendered by %s: change the release's values in git", apperr.ErrConflict, owner)
+	}
+	if owner == nil {
+		ns, err := c.dyn.Resource(NamespaceGVR).Get(ctx, req.Namespace, metav1.GetOptions{})
+		if err != nil {
+			return location{}, fmt.Errorf("%w: read namespace %s for the repository it comes from: %v", apperr.ErrUnavailable, req.Namespace, err)
+		}
+		if owner, err = Applying(ctx, c.dyn, ns); err != nil {
+			return location{}, err
+		}
+		if owner == nil || owner.Kind != KindKustomization {
+			return location{}, fmt.Errorf("%w: namespace %s is not applied from git by a Flux Kustomization whose inventory lists it, so commit mode has no repository to commit to: use mode apply", apperr.ErrInvalid, req.Namespace)
+		}
+	}
+	ks, err := c.dyn.Resource(KustomizationGVR).Namespace(owner.Namespace).Get(ctx, owner.Name, metav1.GetOptions{})
+	if err != nil {
+		return location{}, fmt.Errorf("%w: read %s: %v", apperr.ErrUnavailable, owner, err)
+	}
+	if target := nested(ks, "spec", "targetNamespace"); target != "" && target != req.Namespace {
+		return location{}, fmt.Errorf("%w: %s sets targetNamespace %s, which would move the connector out of %s", apperr.ErrInvalid, owner, target, req.Namespace)
+	}
+	if nested(ks, "spec", "kubeConfig", "secretRef", "name") != "" {
+		return location{}, fmt.Errorf("%w: %s applies to another cluster (spec.kubeConfig)", apperr.ErrInvalid, owner)
+	}
+	src := provenance.SourceRef{Kind: nested(ks, "spec", "sourceRef", "kind"), Name: nested(ks, "spec", "sourceRef", "name"), Namespace: nested(ks, "spec", "sourceRef", "namespace")}
+	flux := provenance.Flux{Kustomizations: []provenance.Kustomization{{Name: owner.Name, Namespace: owner.Namespace, SourceRef: src, Path: nested(ks, "spec", "path")}}}
+	if src.Kind == provenance.KindGitRepository {
+		srcNS := src.Namespace
+		if srcNS == "" {
+			srcNS = owner.Namespace
+		}
+		repo, err := c.dyn.Resource(GitRepositoryGVR).Namespace(srcNS).Get(ctx, src.Name, metav1.GetOptions{})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return location{}, fmt.Errorf("%w: read GitRepository %s/%s: %v", apperr.ErrUnavailable, srcNS, src.Name, err)
+		}
+		if err == nil {
+			flux.GitRepositories = []provenance.GitRepository{{Name: src.Name, Namespace: srcNS, URL: nested(repo, "spec", "url"), Branch: nested(repo, "spec", "ref", "branch")}}
+		}
+	}
+	loc, err := flux.Resolve(owner.Namespace, owner.Name)
+	if err != nil {
+		return location{}, fmt.Errorf("%w: %s: %v", apperr.ErrInvalid, owner, err)
+	}
+	prune, _, _ := unstructured.NestedBool(ks.Object, "spec", "prune")
+	return location{Location: loc, kustomization: owner.Namespace + "/" + owner.Name, prune: prune}, nil
+}
+
+// body is the pull request's description.
+func body(req Request, login string, res *Result) string {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "%s.\n\nOpened by @%s through connector-manager (`%s`, mode commit).\n\nFiles:\n\n", req.Summary, login, req.Tool)
+	for _, f := range res.Files {
+		if f.Action != string(layout.Unchanged) {
+			fmt.Fprintf(&b, "- %s `%s`\n", f.Action, f.Path)
+		}
+	}
+	fmt.Fprintf(&b, "\nFlux Kustomization `%s` applies `%s` after the merge.\n", res.Kustomization, res.Directory)
+	return b.String()
+}
+
+// commitError answers a token GitHub refused with the grant to renew.
+func (c *Committer) commitError(err error) error {
+	auth, ok := errors.AsType[*commit.AuthError](err)
+	if !ok {
+		return err
+	}
+	if auth.Status == http.StatusUnauthorized {
+		return &ErrGrantRequired{App: c.grantApp, Reason: fmt.Sprintf("GitHub refused your grant of the GitHub App you granted in muster as %s on %s (status %d): grant it again (core_auth_login app=%s), then call again", c.grantApp, auth.Op, auth.Status, c.grantApp)}
+	}
+	return fmt.Errorf("%w: GitHub refused your grant on %s (status %d): the GitHub App you granted in muster as %s must be installed on the repository and your account must be allowed to push to it", apperr.ErrForbidden, auth.Op, auth.Status, c.grantApp)
+}
+
+func nested(obj *unstructured.Unstructured, fields ...string) string {
+	v, _, _ := unstructured.NestedString(obj.Object, fields...)
+	return v
+}

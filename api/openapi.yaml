@@ -1,0 +1,339 @@
+openapi: 3.1.0
+info:
+  title: connector-manager API
+  version: 1.0.0
+  description: |
+    Connector management for the Giant Swarm Agent Platform. A connector is a
+    muster `MCPServer`; connector-manager creates, changes, suspends, restarts
+    and deletes it as the person who calls, with the person's own ID token at
+    the Kubernetes API, so the person's RBAC and the cluster's admission
+    policies decide. connector-manager's own identity reads namespaces and
+    Flux objects only; it never reads, creates or deletes a Secret.
+
+    Every route takes an optional `namespace`; without it the call acts in
+    muster's own namespace. A namespace muster does not serve (its
+    `mcpServerNamespaceSelector`), or one that does not exist, answers `422
+    namespace_not_served`. Your permission is checked first: without it every
+    call answers the same `403 forbidden`, whether or not the namespace or the
+    connector exists.
+
+    Every write takes `dryRun` and `mode`:
+    - `apply` (default) writes live, as you. A connector managed in git (a
+      Flux Kustomization whose inventory lists it) answers `409
+      gitops_owned`, pointing at mode commit.
+    - `commit` runs the same check as you (a server-side dry run), then opens
+      a pull request as you in the repository Flux applies the connector, or
+      its namespace, from. The target comes from Flux only.
+
+    The same operations are MCP tools on a listener of their own (through
+    muster, `x_<server>_<tool>`; tool names in `x-mcp-tool`). The answers are
+    the same JSON.
+servers:
+  - url: /
+paths:
+  /api/v1/openapi.yaml:
+    get:
+      summary: This document
+      operationId: getOpenAPI
+      responses:
+        "200":
+          description: The OpenAPI document
+          content:
+            application/yaml: {}
+  /api/v1/info:
+    get:
+      summary: The build, and the namespaces you may read and write connectors in
+      operationId: getInfo
+      x-mcp-tool: get_info
+      responses:
+        "200":
+          description: Info
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Info" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/connectors:
+    get:
+      summary: List the connectors of a namespace
+      operationId: listConnectors
+      x-mcp-tool: list_connectors
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+      responses:
+        "200":
+          description: The connectors, header values hidden
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connectors]
+                properties:
+                  connectors:
+                    type: array
+                    items: { $ref: "#/components/schemas/Connector" }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      summary: Create a connector
+      operationId: createConnector
+      x-mcp-tool: create_connector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WriteRequest"
+                - type: object
+                  required: [name, spec]
+                  properties:
+                    name: { type: string }
+                    spec: { $ref: "#/components/schemas/Spec" }
+      responses:
+        "201": { $ref: "#/components/responses/Result" }
+        "200": { $ref: "#/components/responses/Result" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/connectors/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Name"
+    get:
+      summary: Get one connector
+      operationId: getConnector
+      x-mcp-tool: get_connector
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+      responses:
+        "200":
+          description: The connector, header values hidden
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Connector" }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      summary: Replace a connector's spec
+      description: |
+        The approval settings, `suspended` and `restartRequestedAt` keep their
+        stored values; a header sent as `(hidden)` keeps its stored value.
+      operationId: updateConnector
+      x-mcp-tool: update_connector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WriteRequest"
+                - type: object
+                  required: [spec]
+                  properties:
+                    spec: { $ref: "#/components/schemas/Spec" }
+      responses:
+        "200": { $ref: "#/components/responses/Result" }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Delete a connector; a Secret it names stays
+      operationId: deleteConnector
+      x-mcp-tool: delete_connector
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - name: dryRun
+          in: query
+          schema: { type: boolean }
+        - name: mode
+          in: query
+          schema: { type: string, enum: [apply, commit] }
+      responses:
+        "200": { $ref: "#/components/responses/Result" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/connectors/{name}/suspend:
+    parameters:
+      - $ref: "#/components/parameters/Name"
+    post:
+      summary: Suspend a connector (spec.suspended), or resume it
+      operationId: suspendConnector
+      x-mcp-tool: suspend_connector
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/WriteRequest"
+                - type: object
+                  properties:
+                    suspended:
+                      type: boolean
+                      default: true
+                      description: true suspends, false resumes
+      responses:
+        "200": { $ref: "#/components/responses/Result" }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/connectors/{name}/restart:
+    parameters:
+      - $ref: "#/components/parameters/Name"
+    post:
+      summary: Ask muster to reconnect a connector (spec.restartRequestedAt)
+      operationId: restartConnector
+      x-mcp-tool: restart_connector
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WriteRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/Result" }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  parameters:
+    Namespace:
+      name: namespace
+      in: query
+      description: The connector's namespace; default muster's
+      schema: { type: string }
+    Name:
+      name: name
+      in: path
+      required: true
+      schema: { type: string }
+  responses:
+    Result:
+      description: The write's answer
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Result" }
+    Error:
+      description: |
+        A refusal or a failure, as an RFC 9457 problem whose `error` member
+        carries a stable code: `invalid_request` (400), `auth_required` (401),
+        `forbidden` and `grant_required` (403), `not_found` (404),
+        `gitops_owned` and `conflict` (409), `repository_unavailable` (412),
+        `namespace_not_served` (422), `unsupported` (501), `unavailable` (503),
+        `timeout` (504), `internal_error` (500).
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            properties:
+              status: { type: integer }
+              detail: { type: string }
+              error:
+                type: object
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+                  apps:
+                    type: array
+                    items: { type: string }
+                    description: With grant_required, muster's names of the provider Apps to grant
+  schemas:
+    WriteRequest:
+      type: object
+      properties:
+        namespace: { type: string }
+        dryRun:
+          type: boolean
+          description: Write nothing; the API server checks the write as you, and mode commit shows the pull request it would open
+        mode:
+          type: string
+          enum: [apply, commit]
+          default: apply
+    Spec:
+      type: object
+      description: |
+        A muster MCPServer spec (muster's API types; the API server's CRD and
+        admission policies validate it). Connector kinds: no authentication;
+        per-person OAuth sign-in (`auth.type: oauth`); a reference to an
+        existing Secret for an API-key header (`headersFrom`), an OAuth client
+        (`auth.authorizationServer.clientCredentialsSecretRef`) or token
+        exchange (`auth.tokenExchange.clientCredentialsSecretRef`). You must be
+        allowed to get every Secret you name. A credential in a plain `headers`
+        value is refused. `approval` and `restartRequestedAt` are refused here.
+      additionalProperties: true
+      properties:
+        type: { type: string, enum: [streamable-http, sse, stdio] }
+        url: { type: string }
+        description: { type: string }
+        toolPrefix: { type: string }
+        timeout: { type: integer }
+        headers:
+          type: object
+          additionalProperties: { type: string }
+        headersFrom:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              valueFrom:
+                type: object
+                properties:
+                  type: { type: string, enum: [Secret] }
+                  name: { type: string }
+                  key: { type: string }
+        auth:
+          type: object
+          additionalProperties: true
+        suspended: { type: boolean }
+    Connector:
+      type: object
+      required: [name, namespace, spec]
+      properties:
+        name: { type: string }
+        namespace: { type: string }
+        spec: { $ref: "#/components/schemas/Spec" }
+        status:
+          type: object
+          additionalProperties: true
+          description: muster's status of the connector
+        managedInGit:
+          type: string
+          description: The Flux Kustomization that applies the connector from git; change it with mode commit
+    Result:
+      type: object
+      required: [mode, dryRun, next]
+      properties:
+        mode: { type: string, enum: [apply, commit] }
+        dryRun: { type: boolean }
+        connector: { $ref: "#/components/schemas/Connector" }
+        deleted: { type: boolean }
+        next: { type: string }
+        commit:
+          type: object
+          properties:
+            repository: { type: string }
+            base: { type: string }
+            directory: { type: string }
+            kustomization: { type: string }
+            branch: { type: string }
+            pullRequest: { type: string }
+            number: { type: integer }
+            author: { type: string }
+            files:
+              type: array
+              items:
+                type: object
+                properties:
+                  path: { type: string }
+                  action: { type: string }
+                  content: { type: string }
+            liveSteps:
+              type: array
+              items: { type: string }
+    Info:
+      type: object
+      required: [version, tools, defaultNamespace, namespaces, commitMode]
+      properties:
+        version: { type: string }
+        commit: { type: string }
+        built: { type: string }
+        tools:
+          type: array
+          items: { type: string }
+        defaultNamespace: { type: string }
+        namespaces:
+          type: array
+          items:
+            type: object
+            required: [name, write]
+            properties:
+              name: { type: string }
+              write: { type: boolean }
+        commitMode: { type: boolean }

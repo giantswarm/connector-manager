@@ -1,0 +1,311 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
+	"github.com/giantswarm/mcp-toolkit/toolpolicy"
+	policymcpgo "github.com/giantswarm/mcp-toolkit/toolpolicy/mcpgo"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+
+	"github.com/giantswarm/connector-manager/internal/apperr"
+	"github.com/giantswarm/connector-manager/internal/buildinfo"
+	"github.com/giantswarm/connector-manager/internal/connector"
+	"github.com/giantswarm/connector-manager/internal/gitops"
+	"github.com/giantswarm/connector-manager/internal/service"
+)
+
+// MCP tool names. Through muster they appear as x_<server>_<tool>.
+const (
+	ToolGetInfo          = "get_info"
+	ToolListConnectors   = "list_connectors"
+	ToolGetConnector     = "get_connector"
+	ToolCreateConnector  = "create_connector"
+	ToolUpdateConnector  = "update_connector"
+	ToolDeleteConnector  = "delete_connector"
+	ToolSuspendConnector = "suspend_connector"
+	ToolRestartConnector = "restart_connector"
+)
+
+// ToolNames lists every tool the MCP server registers.
+func ToolNames() []string {
+	return []string{
+		ToolGetInfo, ToolListConnectors, ToolGetConnector, ToolCreateConnector, ToolUpdateConnector,
+		ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector,
+	}
+}
+
+const (
+	argNamespace = "namespace"
+	argName      = "name"
+	argSpec      = "spec"
+	argDryRun    = "dryRun"
+	argMode      = "mode"
+	argSuspended = "suspended"
+)
+
+// specDescription is the spec argument's description.
+const specDescription = "A muster MCPServer spec: type (streamable-http or sse), url, description, toolPrefix, timeout, headers, headersFrom, auth"
+
+// specKinds are the connector kinds create and update take, in their
+// descriptions.
+const specKinds = "Kinds: no auth; per-person OAuth sign-in (auth.type oauth); an existing Secret named for an API-key header (headersFrom), " +
+	"an OAuth client (auth.authorizationServer.clientCredentialsSecretRef) or token exchange (auth.tokenExchange.clientCredentialsSecretRef); " +
+	"you must be allowed to get it. A credential in a plain header value is refused. approval and restartRequestedAt are not written here."
+
+// Info is get_info's answer.
+type Info struct {
+	Version string   `json:"version"`
+	Commit  string   `json:"commit"`
+	Built   string   `json:"built"`
+	Tools   []string `json:"tools"`
+	// DefaultNamespace is where a call that names no namespace acts:
+	// muster's own namespace.
+	DefaultNamespace string `json:"defaultNamespace"`
+	// Namespaces are the namespaces muster serves that you may read
+	// connectors in, and whether you may write them there.
+	Namespaces []service.NamespaceAccess `json:"namespaces"`
+	// CommitMode reports whether writes take mode commit here.
+	CommitMode bool `json:"commitMode"`
+}
+
+// Option configures the MCP server.
+type Option func(*tools)
+
+// WithToolPolicy supplies resolved tool limits, audit identity and telemetry.
+func WithToolPolicy(options toolpolicy.Options) Option {
+	return func(target *tools) { target.policy = options }
+}
+
+type tools struct {
+	policy toolpolicy.Options
+	svc    *service.Service
+	build  buildinfo.Info
+}
+
+// readOnly annotates a tool that changes nothing; mcp-go defaults every tool
+// to destructive and not idempotent.
+func readOnly() mcp.ToolOption {
+	return func(t *mcp.Tool) {
+		mcp.WithReadOnlyHintAnnotation(true)(t)
+		mcp.WithDestructiveHintAnnotation(false)(t)
+		mcp.WithIdempotentHintAnnotation(true)(t)
+		mcp.WithOpenWorldHintAnnotation(false)(t)
+	}
+}
+
+// write annotates a write tool.
+func write(destructive, idempotent bool) mcp.ToolOption {
+	return func(t *mcp.Tool) {
+		mcp.WithReadOnlyHintAnnotation(false)(t)
+		mcp.WithDestructiveHintAnnotation(destructive)(t)
+		mcp.WithIdempotentHintAnnotation(idempotent)(t)
+		mcp.WithOpenWorldHintAnnotation(false)(t)
+	}
+}
+
+func namespaceArg() mcp.ToolOption {
+	return mcp.WithString(argNamespace, mcp.Description("Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)"))
+}
+
+func nameArg() mcp.ToolOption {
+	return mcp.WithString(argName, mcp.Required(), mcp.Description("Name of the connector (the MCPServer)"))
+}
+
+// writeArgs are the dryRun and mode arguments of every write.
+func writeArgs() mcp.ToolOption {
+	return func(t *mcp.Tool) {
+		mcp.WithBoolean(argDryRun, mcp.Description("Write nothing: the API server checks the write as you; mode commit shows the pull request"))(t)
+		mcp.WithString(argMode, mcp.Enum(service.ModeApply, service.ModeCommit), mcp.Description("apply (default): write live as you. commit: check as you, then open a pull request as you where Flux applies it from"))(t)
+	}
+}
+
+// NewMCPServer builds the MCP server: the same operations as the REST API,
+// with the same answers.
+func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *mcpserver.MCPServer {
+	t := &tools{svc: svc, build: build, policy: toolpolicy.Options{MaxResultBytes: 128 * 1024}}
+	for _, option := range opts {
+		option(t)
+	}
+	s := mcpserver.NewMCPServer("connector-manager", build.Version, append(tracingOptions(),
+		policymcpgo.New(t.policy),
+		brandmcpgo.WithGiantSwarmIcon(),
+		mcpserver.WithToolCapabilities(false),
+		mcpserver.WithInstructions("Create, change, suspend, restart and remove the connectors muster serves (muster MCPServers), as you: your Kubernetes permissions decide. "+
+			"Call get_info first for the namespaces you may use. A connector managed in git is changed with mode commit, which opens a pull request as you. "+
+			"Credentials are never sent as arguments: a connector names an existing Secret."),
+	)...)
+
+	s.AddTool(mcp.NewTool(ToolGetInfo,
+		tooldescmcpgo.Describe("Report this server's build and tools, the namespaces you may read connectors in and those you may write.", ""),
+		readOnly(),
+	), t.getInfo)
+
+	s.AddTool(mcp.NewTool(ToolListConnectors,
+		tooldescmcpgo.Describe("List the connectors of a namespace, with their configuration and muster's status.",
+			"Header values are hidden. managedInGit names the Flux Kustomization of a connector managed in git."),
+		namespaceArg(),
+		readOnly(),
+	), t.list)
+
+	s.AddTool(mcp.NewTool(ToolGetConnector,
+		tooldescmcpgo.Describe("Get one connector's configuration and muster's status.",
+			"Header values are hidden; update_connector keeps a header sent back as (hidden)."),
+		nameArg(), namespaceArg(),
+		readOnly(),
+	), t.get)
+
+	s.AddTool(mcp.NewTool(ToolCreateConnector,
+		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.", specKinds),
+		nameArg(), namespaceArg(),
+		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		writeArgs(),
+		write(false, false),
+	), t.create)
+
+	s.AddTool(mcp.NewTool(ToolUpdateConnector,
+		tooldescmcpgo.Describe("Replace a connector's spec, as you.",
+			"The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. "+specKinds),
+		nameArg(), namespaceArg(),
+		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		writeArgs(),
+		write(true, true),
+	), t.update)
+
+	s.AddTool(mcp.NewTool(ToolDeleteConnector,
+		tooldescmcpgo.Describe("Delete a connector, as you.", "A Secret the connector names stays."),
+		nameArg(), namespaceArg(),
+		writeArgs(),
+		write(true, true),
+	), t.deleteConnector)
+
+	s.AddTool(mcp.NewTool(ToolSuspendConnector,
+		tooldescmcpgo.Describe("Suspend a connector (spec.suspended), or resume it with suspended false.",
+			"muster disconnects a suspended connector."),
+		nameArg(), namespaceArg(),
+		mcp.WithBoolean(argSuspended, mcp.DefaultBool(true), mcp.Description("true (default) suspends, false resumes")),
+		writeArgs(),
+		write(true, true),
+	), t.suspend)
+
+	s.AddTool(mcp.NewTool(ToolRestartConnector,
+		tooldescmcpgo.Describe("Ask muster to reconnect a connector (spec.restartRequestedAt).", ""),
+		nameArg(), namespaceArg(),
+		writeArgs(),
+		write(false, false),
+	), t.restart)
+
+	return s
+}
+
+func (t *tools) getInfo(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	namespaces, err := t.svc.Namespaces(ctx)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResult(Info{
+		Version: t.build.Version, Commit: t.build.Commit, Built: t.build.Date, Tools: ToolNames(),
+		DefaultNamespace: t.svc.DefaultNamespace(), Namespaces: namespaces, CommitMode: t.svc.CommitEnabled(),
+	})
+}
+
+func (t *tools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	connectors, err := t.svc.List(ctx, req.GetString(argNamespace, ""))
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResult(map[string]any{"connectors": connectors})
+}
+
+func (t *tools) get(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	c, err := t.svc.Get(ctx, req.GetString(argNamespace, ""), req.GetString(argName, ""))
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResult(c)
+}
+
+func (t *tools) create(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	spec, err := specArg(req)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return writeResult(t.svc.Create(ctx, writeOf(req), spec))
+}
+
+func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	spec, err := specArg(req)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return writeResult(t.svc.Update(ctx, writeOf(req), spec))
+}
+
+func (t *tools) deleteConnector(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return writeResult(t.svc.Delete(ctx, writeOf(req)))
+}
+
+func (t *tools) suspend(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return writeResult(t.svc.Suspend(ctx, writeOf(req), req.GetBool(argSuspended, true)))
+}
+
+func (t *tools) restart(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return writeResult(t.svc.Restart(ctx, writeOf(req)))
+}
+
+func writeOf(req mcp.CallToolRequest) service.Write {
+	return service.Write{
+		Namespace: req.GetString(argNamespace, ""), Name: req.GetString(argName, ""),
+		Mode: req.GetString(argMode, ""), DryRun: req.GetBool(argDryRun, false),
+	}
+}
+
+// specArg decodes the spec argument into muster's types.
+func specArg(req mcp.CallToolRequest) (*connector.Spec, error) {
+	raw, ok := req.GetArguments()[argSpec]
+	if !ok || raw == nil {
+		return nil, fmt.Errorf("%w: spec is required", apperr.ErrInvalid)
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: spec: %v", apperr.ErrInvalid, err)
+	}
+	return connector.DecodeSpec(encoded)
+}
+
+func writeResult(res *service.Result, err error) (*mcp.CallToolResult, error) {
+	if err != nil {
+		return errResult(err), nil
+	}
+	return jsonResult(res)
+}
+
+func jsonResult(v any) (*mcp.CallToolResult, error) {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return mcp.NewToolResultError("encode result failed"), nil
+	}
+	return mcp.NewToolResultText(string(data)), nil
+}
+
+// errResult answers "<code>: <message>". A missing provider App grant also
+// carries {"status": "grant_required", "apps": [<app>]} as structured
+// content, which muster answers with the App's sign-in.
+func errResult(err error) *mcp.CallToolResult {
+	if grant, ok := errors.AsType[*gitops.ErrGrantRequired](err); ok {
+		structured := map[string]any{"status": statusGrantRequired, "apps": []string{grant.App}, "message": grant.Reason}
+		res := mcp.NewToolResultError(statusGrantRequired + ": " + grant.Reason)
+		if data, err := json.Marshal(structured); err == nil {
+			res.Content = append(res.Content, mcp.NewTextContent(string(data)))
+		}
+		res.StructuredContent = structured
+		return res
+	}
+	status, code := statusFor(err)
+	return mcp.NewToolResultError(code + ": " + publicMessage(err, status, code))
+}

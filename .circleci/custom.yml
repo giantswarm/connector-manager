@@ -1,0 +1,34 @@
+# Repo-owned additions to the generated .circleci/workflows.yml. The setup
+# workflow in config.yml deep-merges this file into it at pipeline runtime;
+# devctl never touches it.
+#
+#   - test-envtest: `make test-envtest`, the Go tests that need a real
+#     kube-apiserver (the tools against muster's MCPServer CRD, its
+#     Secret-reference admission policy and RBAC). The go-build job's
+#     `make test` skips them without KUBEBUILDER_ASSETS; this job downloads
+#     one with setup-envtest.
+version: 2.1
+
+jobs:
+  test-envtest:
+    executor: architect/architect
+    resource_class: medium
+    steps:
+      - checkout
+      - architect/tools-info
+      - architect/go-cache-restore
+      - run:
+          name: Run envtest-backed tests
+          command: make test-envtest
+      - architect/go-cache-save
+
+workflows:
+  build:
+    jobs:
+    - test-envtest:
+        context: architect
+        requires:
+          - go-build
+        filters:
+          tags:
+            only: /^v.*/

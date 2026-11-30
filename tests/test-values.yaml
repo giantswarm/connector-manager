@@ -1,0 +1,10 @@
+# Values for the chart tests on the kind cluster of execute-chart-tests: no
+# OpenID Provider and no muster run there, so OAuth and the muster
+# registration are off. The smoke checks that the chart installs and its
+# Deployment becomes ready; the tools are tested against a real API server by
+# the Go tests (make test-envtest).
+oauth:
+  enabled: false
+muster:
+  mcpServer:
+    enabled: false

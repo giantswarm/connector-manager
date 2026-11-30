@@ -1,0 +1,623 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	"github.com/giantswarm/connector-manager/internal/buildinfo"
+	"github.com/giantswarm/connector-manager/internal/connector"
+	"github.com/giantswarm/connector-manager/internal/gitops"
+	"github.com/giantswarm/connector-manager/internal/kube"
+	"github.com/giantswarm/connector-manager/internal/service"
+)
+
+// The installation of the access tests: muster's namespace, applied from git
+// by the Kustomization flux; an organization namespace muster serves through
+// its namespace selector; a namespace it does not serve.
+const (
+	platformNS = "agent-platform"
+	orgNS      = "org-acme"
+	unservedNS = "elsewhere"
+	orgLabel   = "agent-platform.giantswarm.io/organization"
+)
+
+var (
+	gitopsRepo = commit.Repository{Owner: "giantswarm", Name: "lab-gitops"}
+	forgedRepo = commit.Repository{Owner: "giantswarm", Name: "forged-gitops"}
+)
+
+// userKey carries the caller's name in a test's context, where production
+// carries the caller's ID token.
+type userKey struct{}
+
+// envClients hands out the envtest users' clients: the caller's by the name
+// in the context, connector-manager's own as the user connector-manager.
+type envClients struct {
+	own   *kube.Clients
+	users map[string]*kube.Clients
+}
+
+func (e envClients) Own() *kube.Clients { return e.own }
+
+func (e envClients) Caller(ctx context.Context) (*kube.Clients, error) {
+	name, _ := ctx.Value(userKey{}).(string)
+	c, ok := e.users[name]
+	if !ok {
+		return nil, assert.AnError
+	}
+	return c, nil
+}
+
+// harness drives the tools as a client does, through MCP and REST, against
+// a kube-apiserver serving muster's MCPServer CRD and its Secret-reference
+// admission policy.
+type harness struct {
+	t       *testing.T
+	ctx     context.Context
+	admin   dynamic.Interface
+	typed   kubernetes.Interface
+	mcp     *mcpserver.MCPServer
+	rest    http.Handler
+	remote  *commit.Fake
+	clients envClients
+}
+
+var (
+	kustomizationGVR = gitops.KustomizationGVR
+	gitRepositoryGVR = gitops.GitRepositoryGVR
+)
+
+// TestEnvtestConnectors is seam 1 of the plan: the tools against a real API
+// server, callers with and without the rights. Skipped without envtest
+// binaries: run via `make test-envtest`.
+func TestEnvtestConnectors(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS not set; run via `make test-envtest`")
+	}
+	h := newHarness(t)
+
+	t.Run("an outsider gets the same refusal for an existing connector, a missing one and a missing namespace", func(t *testing.T) {
+		for _, tool := range []string{ToolGetConnector, ToolUpdateConnector, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector} {
+			args := func(ns, name string) map[string]any {
+				a := map[string]any{"namespace": ns, "name": name}
+				if tool == ToolUpdateConnector {
+					a["spec"] = map[string]any{"type": "streamable-http", "url": "https://mcp.example.com/mcp"}
+				}
+				return a
+			}
+			existing, isErr := h.tool("outsider", tool, args(platformNS, "existing"))
+			require.True(t, isErr, existing)
+			assert.True(t, strings.HasPrefix(existing, "forbidden: "), existing)
+			missing, _ := h.tool("outsider", tool, args(platformNS, "no-such-connector"))
+			assert.Equal(t, existing, missing, "%s: a missing connector answers as an existing one", tool)
+			// The namespace differs, so its name does; the rest is the same.
+			gone, _ := h.tool("outsider", tool, args("no-such-namespace", "existing"))
+			assert.Equal(t, strings.ReplaceAll(existing, platformNS, "no-such-namespace"), gone, "%s: a missing namespace answers as an existing one", tool)
+		}
+		created, isErr := h.tool("outsider", ToolCreateConnector, map[string]any{"name": "sneaky", "spec": plainSpec()})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(created, "forbidden: "), created)
+		h.assertAbsent(platformNS, "sneaky")
+		after := h.get(platformNS, "existing")
+		assert.NotEqual(t, true, after.Object["spec"].(map[string]any)["suspended"], "nothing was written")
+	})
+
+	t.Run("a viewer reads connectors with header values hidden and may not write", func(t *testing.T) {
+		text, isErr := h.tool("viewer", ToolGetConnector, map[string]any{"name": "existing"})
+		require.False(t, isErr, text)
+		assert.Contains(t, text, `"X-Muster-Toolset": "(hidden)"`)
+		assert.NotContains(t, text, "ops-tools")
+		text, isErr = h.tool("viewer", ToolListConnectors, nil)
+		require.False(t, isErr, text)
+		assert.Contains(t, text, `"name": "existing"`)
+		assert.NotContains(t, text, "ops-tools")
+		text, isErr = h.tool("viewer", ToolCreateConnector, map[string]any{"name": "viewer-made", "spec": plainSpec()})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
+		h.assertAbsent(platformNS, "viewer-made")
+	})
+
+	t.Run("get_info names the namespaces muster serves that the caller may read, and which they may write", func(t *testing.T) {
+		var info Info
+		text, isErr := h.tool("editor", ToolGetInfo, nil)
+		require.False(t, isErr, text)
+		require.NoError(t, json.Unmarshal([]byte(text), &info))
+		assert.Equal(t, platformNS, info.DefaultNamespace)
+		assert.Equal(t, []service.NamespaceAccess{{Name: platformNS, Write: true}}, info.Namespaces, "elsewhere is not served; org-acme is not the editor's")
+		text, _ = h.tool("orgadmin", ToolGetInfo, nil)
+		require.NoError(t, json.Unmarshal([]byte(text), &info))
+		assert.Equal(t, []service.NamespaceAccess{{Name: orgNS, Write: true}}, info.Namespaces)
+		text, _ = h.tool("viewer", ToolGetInfo, nil)
+		require.NoError(t, json.Unmarshal([]byte(text), &info))
+		assert.Equal(t, []service.NamespaceAccess{{Name: platformNS, Write: false}}, info.Namespaces)
+		text, _ = h.tool("outsider", ToolGetInfo, nil)
+		require.NoError(t, json.Unmarshal([]byte(text), &info))
+		assert.Empty(t, info.Namespaces)
+	})
+
+	t.Run("an editor creates, dry-runs, updates, suspends, resumes, restarts and deletes in apply mode", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "docs", "spec": plainSpec(), "dryRun": true})
+		require.False(t, isErr, text)
+		h.assertAbsent(platformNS, "docs")
+
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "docs", "spec": plainSpec()})
+		require.False(t, isErr, text)
+		obj := h.get(platformNS, "docs")
+		assert.Equal(t, "https://docs.example.com/mcp", obj.Object["spec"].(map[string]any)["url"])
+		assert.Equal(t, connector.ManagedBy, obj.GetLabels()[connector.ManagedByLabel])
+
+		// What muster's approval tools wrote stays through an update.
+		obj.Object["spec"].(map[string]any)["approval"] = map[string]any{"rule": "Ask"}
+		_, err := h.admin.Resource(connector.GVR).Namespace(platformNS).Update(h.ctx, obj, metav1.UpdateOptions{})
+		require.NoError(t, err)
+
+		updated := plainSpec()
+		updated["description"] = "Product docs"
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "docs", "spec": updated})
+		require.False(t, isErr, text)
+		obj = h.get(platformNS, "docs")
+		assert.Equal(t, "Product docs", obj.Object["spec"].(map[string]any)["description"])
+		assert.Equal(t, map[string]any{"rule": "Ask"}, obj.Object["spec"].(map[string]any)["approval"], "update keeps the approval settings")
+
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "docs"})
+		require.False(t, isErr, text)
+		assert.Equal(t, true, h.get(platformNS, "docs").Object["spec"].(map[string]any)["suspended"])
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "docs", "spec": updated})
+		require.False(t, isErr, text)
+		assert.Equal(t, true, h.get(platformNS, "docs").Object["spec"].(map[string]any)["suspended"], "update keeps the suspension")
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "docs", "suspended": false})
+		require.False(t, isErr, text)
+		assert.NotEqual(t, true, h.get(platformNS, "docs").Object["spec"].(map[string]any)["suspended"])
+
+		text, isErr = h.tool("editor", ToolRestartConnector, map[string]any{"name": "docs"})
+		require.False(t, isErr, text)
+		requested, _, _ := unstructured.NestedString(h.get(platformNS, "docs").Object, "spec", "restartRequestedAt")
+		assert.NotEmpty(t, requested)
+
+		text, isErr = h.tool("editor", ToolDeleteConnector, map[string]any{"name": "docs", "dryRun": true})
+		require.False(t, isErr, text)
+		h.get(platformNS, "docs")
+		text, isErr = h.tool("editor", ToolDeleteConnector, map[string]any{"name": "docs"})
+		require.False(t, isErr, text)
+		h.assertAbsent(platformNS, "docs")
+	})
+
+	t.Run("the same calls work through REST", func(t *testing.T) {
+		status, body := h.call("editor", http.MethodPost, "/api/v1/connectors", map[string]any{"name": "rest-made", "spec": plainSpec()})
+		require.Equal(t, http.StatusCreated, status, string(body))
+		status, body = h.call("editor", http.MethodGet, "/api/v1/connectors/rest-made", nil)
+		require.Equal(t, http.StatusOK, status, string(body))
+		status, body = h.call("editor", http.MethodPost, "/api/v1/connectors/rest-made/suspend", map[string]any{})
+		require.Equal(t, http.StatusOK, status, string(body))
+		assert.Equal(t, true, h.get(platformNS, "rest-made").Object["spec"].(map[string]any)["suspended"])
+		status, body = h.call("editor", http.MethodDelete, "/api/v1/connectors/rest-made", nil)
+		require.Equal(t, http.StatusOK, status, string(body))
+		h.assertAbsent(platformNS, "rest-made")
+		status, body = h.call("outsider", http.MethodGet, "/api/v1/connectors/rest-made", nil)
+		assert.Equal(t, http.StatusForbidden, status, string(body))
+		status, body = h.call("editor", http.MethodGet, "/api/v1/connectors?namespace="+unservedNS, nil)
+		assert.Equal(t, http.StatusUnprocessableEntity, status, string(body))
+	})
+
+	t.Run("existing Secret references: one the person may get is admitted, another refused in both modes, and a delete leaves the Secret", func(t *testing.T) {
+		withKey := plainSpec()
+		withKey["headersFrom"] = []any{map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "kagi-key", "key": "token"}}}
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "kagi", "spec": withKey})
+		require.False(t, isErr, text)
+
+		withOther := plainSpec()
+		withOther["auth"] = map[string]any{"type": "oauth", "authorizationServer": map[string]any{
+			"issuer": "https://auth.example.com", "clientCredentialsSecretRef": map[string]any{"name": "other-secret"},
+		}}
+		for _, mode := range []string{service.ModeApply, service.ModeCommit} {
+			text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "other", "spec": withOther, "mode": mode})
+			require.True(t, isErr, text)
+			assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
+			assert.Contains(t, text, "may name only Secrets they may get", "the admission policy's own answer")
+			h.assertAbsent(platformNS, "other")
+		}
+		assert.Empty(t, h.remote.PullRequests(), "no pull request for a refused reference")
+
+		text, isErr = h.tool("editor", ToolDeleteConnector, map[string]any{"name": "kagi"})
+		require.False(t, isErr, text)
+		_, err := h.typed.CoreV1().Secrets(platformNS).Get(h.ctx, "kagi-key", metav1.GetOptions{})
+		require.NoError(t, err, "the Secret the connector named stays")
+	})
+
+	t.Run("a credential in a plain header value is refused", func(t *testing.T) {
+		spec := plainSpec()
+		spec["headers"] = map[string]any{"X-Api-Key": "s3cr3t"}
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "leaky", "spec": spec})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
+		assert.NotContains(t, text, "s3cr3t")
+		h.assertAbsent(platformNS, "leaky")
+	})
+
+	t.Run("a namespace muster does not serve, or that is missing, is refused before anything is written", func(t *testing.T) {
+		for _, ns := range []string{unservedNS, "no-such-namespace"} {
+			text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"name": "stray", "namespace": ns, "spec": plainSpec()})
+			require.True(t, isErr)
+			assert.True(t, strings.HasPrefix(text, "namespace_not_served: "), text)
+		}
+		h.assertAbsent(unservedNS, "stray")
+	})
+
+	t.Run("with organizations on, an organization admin writes in the organization's namespace only", func(t *testing.T) {
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "team", "namespace": orgNS, "spec": plainSpec()})
+		require.False(t, isErr, text)
+		h.get(orgNS, "team")
+		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "team", "spec": plainSpec()})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
+	})
+
+	t.Run("a live edit of a connector managed in git is refused, and mode commit changes it in its repository", func(t *testing.T) {
+		spec := plainSpec()
+		spec["description"] = "from the portal"
+		text, isErr := h.tool("editor", ToolUpdateConnector, map[string]any{"name": "git-managed", "spec": spec})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(text, "gitops_owned: "), text)
+		assert.Contains(t, text, "mode commit")
+
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "git-managed", "spec": spec, "mode": service.ModeCommit})
+		require.False(t, isErr, text)
+		var res service.Result
+		require.NoError(t, json.Unmarshal([]byte(text), &res))
+		require.NotNil(t, res.Commit)
+		assert.Equal(t, gitopsRepo.String(), res.Commit.Repository)
+		assert.NotEmpty(t, res.Commit.PullRequest)
+		file := h.prFile(gitopsRepo, "platform/connector-manager/agent-platform.git-managed.yaml")
+		assert.Contains(t, file, "from the portal")
+		assert.NotContains(t, file, "kustomize.toolkit.fluxcd.io", "Flux's labels are Flux's to set")
+		assert.NotEqual(t, "from the portal", h.get(platformNS, "git-managed").Object["spec"].(map[string]any)["description"], "nothing changed live")
+	})
+
+	t.Run("forged Flux labels neither block a live edit nor choose the pull request's repository", func(t *testing.T) {
+		spec := plainSpec()
+		spec["description"] = "edited"
+		text, isErr := h.tool("editor", ToolUpdateConnector, map[string]any{"name": "forged", "spec": spec, "mode": service.ModeCommit, "dryRun": true})
+		require.False(t, isErr, text)
+		var res service.Result
+		require.NoError(t, json.Unmarshal([]byte(text), &res))
+		assert.Equal(t, gitopsRepo.String(), res.Commit.Repository, "the namespace's repository, not the one the forged label names")
+
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "forged", "spec": spec})
+		require.False(t, isErr, text)
+		assert.Equal(t, "edited", h.get(platformNS, "forged").Object["spec"].(map[string]any)["description"])
+	})
+
+	t.Run("a new connector in mode commit goes where the namespace comes from, after the dry run as the person", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "committed", "spec": plainSpec(), "mode": service.ModeCommit})
+		require.False(t, isErr, text)
+		h.assertAbsent(platformNS, "committed")
+		assert.Contains(t, h.prFile(gitopsRepo, "platform/connector-manager/agent-platform.committed.yaml"), "https://docs.example.com/mcp")
+		assert.Empty(t, h.remote.Files(forgedRepo, "main")["forged/connector-manager/agent-platform.committed.yaml"])
+	})
+}
+
+func plainSpec() map[string]any {
+	return map[string]any{"type": "streamable-http", "url": "https://docs.example.com/mcp"}
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	env := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"testdata/crds"},
+		ErrorIfCRDPathMissing: true,
+		CRDs:                  []*apiextensionsv1.CustomResourceDefinition{openCRD(kustomizationGVR, "Kustomization"), openCRD(gitRepositoryGVR, "GitRepository")},
+	}
+	cfg, err := env.Start()
+	require.NoError(t, err, "start envtest")
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Errorf("stop envtest: %v", err)
+		}
+	})
+	ctx := t.Context()
+	typed, err := kubernetes.NewForConfig(cfg)
+	require.NoError(t, err)
+	admin, err := dynamic.NewForConfig(cfg)
+	require.NoError(t, err)
+	h := &harness{t: t, ctx: ctx, admin: admin, typed: typed, remote: commit.NewFake()}
+
+	h.seedCluster()
+	clients := envClients{users: map[string]*kube.Clients{}}
+	for name, groups := range map[string][]string{
+		"outsider": nil, "viewer": nil, "editor": nil, "orgadmin": nil, "cluster-editor": nil, "connector-manager": nil,
+	} {
+		user, err := env.AddUser(envtest.User{Name: name, Groups: groups}, cfg)
+		require.NoError(t, err)
+		clients.users[name] = clientsOf(t, user.Config())
+	}
+	clients.own = clients.users["connector-manager"]
+	h.clients = clients
+
+	h.remote.AddBranch(gitopsRepo, "main", map[string][]byte{
+		"platform/kustomization.yaml":                                []byte("resources:\n  - connector-manager\n"),
+		"platform/connector-manager/kustomization.yaml":              []byte("resources:\n  - agent-platform.git-managed.yaml\n"),
+		"platform/connector-manager/agent-platform.git-managed.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
+	})
+	h.remote.AddBranch(forgedRepo, "main", map[string][]byte{"forged/kustomization.yaml": []byte("resources: []\n")})
+	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return gitops.FakeRemote{Fake: h.remote}, nil }, "github-app",
+		func(context.Context) (*gitops.GitHubUserAccessToken, error) {
+			return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
+		}, clients.own.Dynamic)
+	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: orgLabel, Operator: metav1.LabelSelectorOpExists}}})
+	require.NoError(t, err)
+	svc := service.New(clients, service.Config{DefaultNamespace: platformNS, NamespaceSelector: selector}, slog.New(slog.NewTextHandler(io.Discard, nil))).WithCommitter(committer)
+	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"})
+	mux := http.NewServeMux()
+	NewREST(svc, buildinfo.Info{Version: "test"}, nil).Register(mux)
+	h.rest = mux
+	h.waitForPolicy()
+	return h
+}
+
+func clientsOf(t *testing.T, cfg *rest.Config) *kube.Clients {
+	t.Helper()
+	dyn, err := dynamic.NewForConfig(cfg)
+	require.NoError(t, err)
+	cs, err := kubernetes.NewForConfig(cfg)
+	require.NoError(t, err)
+	disc, err := discovery.NewDiscoveryClientForConfig(cfg)
+	require.NoError(t, err)
+	return &kube.Clients{Dynamic: dyn, Clientset: cs, Discovery: disc}
+}
+
+// seedCluster writes the installation: namespaces, Secrets, roles, Flux
+// objects and connectors.
+func (h *harness) seedCluster() {
+	t := h.t
+	for name, nsLabels := range map[string]map[string]string{
+		platformNS:    {gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"},
+		orgNS:         {orgLabel: "acme"},
+		unservedNS:    nil,
+		"flux-system": nil,
+	} {
+		_, err := h.typed.CoreV1().Namespaces().Create(h.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: nsLabels}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	for _, name := range []string{"kagi-key", "other-secret"} {
+		_, err := h.typed.CoreV1().Secrets(platformNS).Create(h.ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name}, StringData: map[string]string{"token": "x"}}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+
+	rbac := h.typed.RbacV1()
+	mcpservers := []string{"mcpservers"}
+	group := []string{connector.GVR.Group}
+	clusterRole := func(name string, rules ...rbacv1.PolicyRule) {
+		_, err := rbac.ClusterRoles().Create(h.ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: rules}, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	// muster's roles: who reads connectors, and its mcpserver-editor.
+	clusterRole("mcpserver-viewer", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"get", "list", "watch"}})
+	clusterRole("mcpserver-editor", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"create", "update", "patch", "delete"}},
+		rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create"}})
+	clusterRole("kagi-key-reader", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"kagi-key"}, Verbs: []string{"get"}})
+	// connector-manager's own: namespaces and Flux objects, read only.
+	clusterRole("connector-manager", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "list"}},
+		rbacv1.PolicyRule{APIGroups: []string{kustomizationGVR.Group}, Resources: []string{kustomizationGVR.Resource}, Verbs: []string{"get"}},
+		rbacv1.PolicyRule{APIGroups: []string{gitRepositoryGVR.Group}, Resources: []string{gitRepositoryGVR.Resource}, Verbs: []string{"get"}})
+	bind := func(ns, user, role string) {
+		subject := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}}
+		ref := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role}
+		var err error
+		if ns == "" {
+			_, err = rbac.ClusterRoleBindings().Create(h.ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user + "-" + role}, Subjects: subject, RoleRef: ref}, metav1.CreateOptions{})
+		} else {
+			_, err = rbac.RoleBindings(ns).Create(h.ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user + "-" + role}, Subjects: subject, RoleRef: ref}, metav1.CreateOptions{})
+		}
+		require.NoError(t, err)
+	}
+	bind(platformNS, "viewer", "mcpserver-viewer")
+	bind(platformNS, "editor", "mcpserver-viewer")
+	bind(platformNS, "editor", "mcpserver-editor")
+	bind(platformNS, "editor", "kagi-key-reader")
+	bind(unservedNS, "editor", "mcpserver-viewer")
+	bind(unservedNS, "editor", "mcpserver-editor")
+	bind(orgNS, "orgadmin", "mcpserver-viewer")
+	bind(orgNS, "orgadmin", "mcpserver-editor")
+	bind("", "cluster-editor", "mcpserver-viewer")
+	bind("", "cluster-editor", "mcpserver-editor")
+	bind("", "connector-manager", "connector-manager")
+
+	h.apply(kustomizationGVR, "flux-system", map[string]any{
+		"metadata": map[string]any{"name": "flux"},
+		"spec":     map[string]any{"path": "./platform", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "lab-gitops"}},
+		"status": map[string]any{"inventory": map[string]any{"entries": []any{
+			map[string]any{"id": "_" + platformNS + "__Namespace", "v": "v1"},
+			map[string]any{"id": platformNS + "_git-managed_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
+		}}},
+	})
+	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
+		"metadata": map[string]any{"name": "lab-gitops"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/lab-gitops", "ref": map[string]any{"branch": "main"}},
+	})
+	// forged applies nothing of agent-platform: its inventory is empty.
+	h.apply(kustomizationGVR, "flux-system", map[string]any{
+		"metadata": map[string]any{"name": "forged"},
+		"spec":     map[string]any{"path": "./forged", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "forged-gitops"}},
+		"status":   map[string]any{"inventory": map[string]any{"entries": []any{}}},
+	})
+	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
+		"metadata": map[string]any{"name": "forged-gitops"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/forged-gitops", "ref": map[string]any{"branch": "main"}},
+	})
+
+	h.apply(connector.GVR, platformNS, map[string]any{
+		"metadata": map[string]any{"name": "existing"},
+		"spec":     map[string]any{"type": "streamable-http", "url": "https://ops.example.com/mcp", "headers": map[string]any{"X-Muster-Toolset": "ops-tools"}},
+	})
+	flux := func(name string) map[string]any {
+		return map[string]any{gitops.LabelKustomizeName: name, gitops.LabelKustomizeNamespace: "flux-system"}
+	}
+	h.apply(connector.GVR, platformNS, map[string]any{
+		"metadata": map[string]any{"name": "git-managed", "labels": flux("flux")},
+		"spec":     map[string]any{"type": "streamable-http", "url": "https://git.example.com/mcp"},
+	})
+	h.apply(connector.GVR, platformNS, map[string]any{
+		"metadata": map[string]any{"name": "forged", "labels": flux("forged")},
+		"spec":     map[string]any{"type": "streamable-http", "url": "https://forged.example.com/mcp"},
+	})
+
+	// The policy muster's chart ships.
+	raw, err := os.ReadFile("testdata/policies/mcpserver-secret-references.yaml")
+	require.NoError(t, err)
+	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
+	for {
+		var obj unstructured.Unstructured
+		if err := decoder.Decode(&obj.Object); err == io.EOF {
+			break
+		} else {
+			require.NoError(t, err)
+		}
+		if len(obj.Object) == 0 {
+			continue
+		}
+		gvr := schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingadmissionpolicies"}
+		if obj.GetKind() == "ValidatingAdmissionPolicyBinding" {
+			gvr.Resource = "validatingadmissionpolicybindings"
+		}
+		_, err := h.admin.Resource(gvr).Create(h.ctx, &obj, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+}
+
+func (h *harness) apply(gvr schema.GroupVersionResource, ns string, content map[string]any) {
+	obj := &unstructured.Unstructured{Object: content}
+	kind := map[schema.GroupVersionResource]string{kustomizationGVR: "Kustomization", gitRepositoryGVR: "GitRepository", connector.GVR: connector.Kind}[gvr]
+	obj.SetGroupVersionKind(gvr.GroupVersion().WithKind(kind))
+	obj.SetNamespace(ns)
+	_, err := h.admin.Resource(gvr).Namespace(ns).Create(h.ctx, obj, metav1.CreateOptions{})
+	require.NoError(h.t, err)
+}
+
+// waitForPolicy waits until the Secret-reference policy refuses a write that
+// names a Secret its writer may not get: the API server compiles a policy
+// and its binding some time after they are created.
+func (h *harness) waitForPolicy() {
+	probe := connectorObject(platformNS, "policy-probe", map[string]any{"type": "streamable-http", "url": "https://probe.example.com/mcp",
+		"headersFrom": []any{map[string]any{"name": "X", "valueFrom": map[string]any{"type": "Secret", "name": "other-secret", "key": "token"}}}})
+	editor := h.clients.users["editor"].Dynamic
+	require.Eventually(h.t, func() bool {
+		_, err := editor.Resource(connector.GVR).Namespace(platformNS).Create(h.ctx, probe, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+		return apierrors.IsForbidden(err) || apierrors.IsInvalid(err)
+	}, 30*time.Second, 200*time.Millisecond, "the Secret-reference policy is in force")
+}
+
+func connectorObject(ns, name string, spec map[string]any) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+	obj.SetGroupVersionKind(connector.GVK)
+	obj.SetNamespace(ns)
+	obj.SetName(name)
+	return obj
+}
+
+// tool calls an MCP tool as user and answers its text and whether it is an
+// error.
+func (h *harness) tool(user, name string, args map[string]any) (string, bool) {
+	h.t.Helper()
+	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+	require.NoError(h.t, err)
+	resp := h.mcp.HandleMessage(context.WithValue(h.ctx, userKey{}, user), raw)
+	out, err := json.Marshal(resp)
+	require.NoError(h.t, err)
+	var parsed struct {
+		Result mcp.CallToolResult `json:"result"`
+		Error  *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(h.t, json.Unmarshal(out, &parsed), string(out))
+	require.Nil(h.t, parsed.Error, string(out))
+	require.NotEmpty(h.t, parsed.Result.Content, string(out))
+	text, ok := parsed.Result.Content[0].(mcp.TextContent)
+	require.True(h.t, ok, string(out))
+	return text.Text, parsed.Result.IsError
+}
+
+// call sends a REST request as user.
+func (h *harness) call(user, method, path string, body any) (int, []byte) {
+	h.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		require.NoError(h.t, err)
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequestWithContext(context.WithValue(h.ctx, userKey{}, user), method, path, reader)
+	rec := httptest.NewRecorder()
+	h.rest.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.Bytes()
+}
+
+func (h *harness) get(ns, name string) *unstructured.Unstructured {
+	h.t.Helper()
+	obj, err := h.admin.Resource(connector.GVR).Namespace(ns).Get(h.ctx, name, metav1.GetOptions{})
+	require.NoError(h.t, err)
+	return obj
+}
+
+func (h *harness) assertAbsent(ns, name string) {
+	h.t.Helper()
+	_, err := h.admin.Resource(connector.GVR).Namespace(ns).Get(h.ctx, name, metav1.GetOptions{})
+	assert.True(h.t, apierrors.IsNotFound(err), "%s/%s is not written: %v", ns, name, err)
+}
+
+// prFile is a file of the head of the newest open pull request in repo.
+func (h *harness) prFile(repo commit.Repository, path string) string {
+	h.t.Helper()
+	prs := h.remote.PullRequests()
+	for i := len(prs) - 1; i >= 0; i-- {
+		if prs[i].Repository == repo {
+			return string(h.remote.Files(repo, prs[i].Head)[path])
+		}
+	}
+	h.t.Fatalf("no pull request in %s", repo)
+	return ""
+}
+
+func openCRD(gvr schema.GroupVersionResource, kind string) *apiextensionsv1.CustomResourceDefinition {
+	preserve := true
+	return &apiextensionsv1.CustomResourceDefinition{
+		ObjectMeta: metav1.ObjectMeta{Name: gvr.Resource + "." + gvr.Group},
+		Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+			Group: gvr.Group,
+			Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: kind, ListKind: kind + "List", Plural: gvr.Resource, Singular: strings.ToLower(kind)},
+			Scope: apiextensionsv1.NamespaceScoped,
+			Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{
+				Name: gvr.Version, Served: true, Storage: true,
+				Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: &preserve}},
+			}},
+		},
+	}
+}
