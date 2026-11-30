@@ -348,10 +348,12 @@ func TestEnvtestConnectors(t *testing.T) {
 	})
 
 	t.Run("an argument of the wrong type is refused, never read as its default", func(t *testing.T) {
-		text, isErr := h.tool("editor", ToolDeleteConnector, map[string]any{"name": "existing", "dryRun": "yes"})
-		require.True(t, isErr)
-		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
-		h.get(platformNS, "existing")
+		for _, dryRun := range []any{"yes", nil} {
+			text, isErr := h.tool("editor", ToolDeleteConnector, map[string]any{"name": "existing", "dryRun": dryRun})
+			require.True(t, isErr, "dryRun %v", dryRun)
+			assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
+			h.get(platformNS, "existing")
+		}
 	})
 
 	t.Run("mode commit puts no stored credential into git, and its dry run hides header values", func(t *testing.T) {

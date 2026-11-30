@@ -283,8 +283,8 @@ func (t *tools) restart(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 }
 
 // writeOf reads a call's connector, mode and dryRun. An argument of the
-// wrong type is refused, never read as its default: a dryRun of "yes" must
-// not become a live write.
+// wrong type, null included, is refused, never read as its default: a dryRun
+// of "yes" or null must not become a live write.
 func writeOf(req mcp.CallToolRequest) (service.Write, error) {
 	var w service.Write
 	var err error
@@ -315,7 +315,7 @@ func writeWithSpec(req mcp.CallToolRequest) (service.Write, connector.Spec, erro
 
 func stringArg(req mcp.CallToolRequest, name string) (string, error) {
 	v, ok := req.GetArguments()[name]
-	if !ok || v == nil {
+	if !ok {
 		return "", nil
 	}
 	s, ok := v.(string)
@@ -327,7 +327,7 @@ func stringArg(req mcp.CallToolRequest, name string) (string, error) {
 
 func boolArg(req mcp.CallToolRequest, name string, def bool) (bool, error) {
 	v, ok := req.GetArguments()[name]
-	if !ok || v == nil {
+	if !ok {
 		return def, nil
 	}
 	b, ok := v.(bool)
