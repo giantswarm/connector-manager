@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
@@ -88,6 +90,7 @@ type harness struct {
 	rest    http.Handler
 	remote  *commit.Fake
 	clients envClients
+	logs    *bytes.Buffer
 }
 
 var (
@@ -322,6 +325,77 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.Contains(t, h.prFile(gitopsRepo, "platform/connector-manager/agent-platform.committed.yaml"), "https://docs.example.com/mcp")
 		assert.Empty(t, h.remote.Files(forgedRepo, "main")["forged/connector-manager/agent-platform.committed.yaml"])
 	})
+
+	t.Run("fields muster's Go types lack stay through an update, and an unknown field is refused", func(t *testing.T) {
+		spec := plainSpec()
+		spec["requestMeta"] = map[string]any{"example.com/route": "west"}
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "routed", "spec": spec})
+		require.False(t, isErr, text)
+		text, isErr = h.tool("editor", ToolGetConnector, map[string]any{"name": "routed"})
+		require.False(t, isErr, text)
+		var read connector.Connector
+		require.NoError(t, json.Unmarshal([]byte(text), &read))
+		read.Spec["description"] = "routed west"
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "routed", "spec": read.Spec})
+		require.False(t, isErr, text)
+		assert.Equal(t, map[string]any{"example.com/route": "west"}, h.get(platformNS, "routed").Object["spec"].(map[string]any)["requestMeta"])
+
+		spec["urll"] = "typo"
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "typo", "spec": spec})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
+		h.assertAbsent(platformNS, "typo")
+	})
+
+	t.Run("an argument of the wrong type is refused, never read as its default", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolDeleteConnector, map[string]any{"name": "existing", "dryRun": "yes"})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
+		h.get(platformNS, "existing")
+	})
+
+	t.Run("mode commit puts no stored credential into git, and its dry run hides header values", func(t *testing.T) {
+		before := len(h.remote.PullRequests())
+		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "legacy", "mode": service.ModeCommit})
+		require.True(t, isErr)
+		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
+		assert.NotContains(t, text, "s3cret-live")
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "existing", "mode": service.ModeCommit, "dryRun": true})
+		require.False(t, isErr, text)
+		assert.Contains(t, text, "X-Muster-Toolset: (hidden)")
+		assert.NotContains(t, text, "ops-tools")
+	})
+
+	t.Run("every write is logged with the person, the namespace, the connector and the mode, and no header value", func(t *testing.T) {
+		h.logs.Reset()
+		spec := plainSpec()
+		spec["headers"] = map[string]any{"X-Tenant": "tenant-value-9"}
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "logged", "spec": spec})
+		require.False(t, isErr, text)
+		_, isErr = h.tool("outsider", ToolDeleteConnector, map[string]any{"name": "logged"})
+		require.True(t, isErr)
+		var records []map[string]any
+		for line := range strings.SplitSeq(strings.TrimSpace(h.logs.String()), "\n") {
+			var record map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &record), line)
+			records = append(records, record)
+		}
+		require.Len(t, records, 2)
+		for i, want := range []struct{ msg, person, tool string }{
+			{"connector write", "editor", ToolCreateConnector},
+			{"connector write refused", "outsider", ToolDeleteConnector},
+		} {
+			assert.Equal(t, want.msg, records[i]["msg"])
+			assert.Equal(t, map[string]any{"issuer": "https://dex.example.test", "subject": want.person}, records[i]["person"])
+			assert.Equal(t, want.tool, records[i]["tool"])
+			assert.Equal(t, platformNS, records[i]["namespace"])
+			assert.Equal(t, "logged", records[i]["connector"])
+			assert.Equal(t, service.ModeApply, records[i]["mode"])
+		}
+		assert.NotContains(t, h.logs.String(), "tenant-value-9")
+	})
 }
 
 func plainSpec() map[string]any {
@@ -347,7 +421,7 @@ func newHarness(t *testing.T) *harness {
 	require.NoError(t, err)
 	admin, err := dynamic.NewForConfig(cfg)
 	require.NoError(t, err)
-	h := &harness{t: t, ctx: ctx, admin: admin, typed: typed, remote: commit.NewFake()}
+	h := &harness{t: t, ctx: ctx, admin: admin, typed: typed, remote: commit.NewFake(), logs: &bytes.Buffer{}}
 
 	h.seedCluster()
 	clients := envClients{users: map[string]*kube.Clients{}}
@@ -373,7 +447,7 @@ func newHarness(t *testing.T) *harness {
 		}, clients.own.Dynamic)
 	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: orgLabel, Operator: metav1.LabelSelectorOpExists}}})
 	require.NoError(t, err)
-	svc := service.New(clients, service.Config{DefaultNamespace: platformNS, NamespaceSelector: selector}, slog.New(slog.NewTextHandler(io.Discard, nil))).WithCommitter(committer)
+	svc := service.New(clients, service.Config{DefaultNamespace: platformNS, NamespaceSelector: selector}, slog.New(slog.NewJSONHandler(h.logs, nil))).WithCommitter(committer)
 	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"})
 	mux := http.NewServeMux()
 	NewREST(svc, buildinfo.Info{Version: "test"}, nil).Register(mux)
@@ -477,6 +551,10 @@ func (h *harness) seedCluster() {
 		"metadata": map[string]any{"name": "existing"},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://ops.example.com/mcp", "headers": map[string]any{"X-Muster-Toolset": "ops-tools"}},
 	})
+	h.apply(connector.GVR, platformNS, map[string]any{
+		"metadata": map[string]any{"name": "legacy"},
+		"spec":     map[string]any{"type": "streamable-http", "url": "https://legacy.example.com/mcp", "headers": map[string]any{"X-Extra": "Bearer s3cret-live"}},
+	})
 	flux := func(name string) map[string]any {
 		return map[string]any{gitops.LabelKustomizeName: name, gitops.LabelKustomizeNamespace: "flux-system"}
 	}
@@ -542,13 +620,20 @@ func connectorObject(ns, name string, spec map[string]any) *unstructured.Unstruc
 	return obj
 }
 
+// as is the context of a call by user: the name the clients are picked by,
+// and the identity mcp-oauth would have validated.
+func (h *harness) as(user string) context.Context {
+	ctx := context.WithValue(h.ctx, userKey{}, user)
+	return handler.ContextWithUserInfo(ctx, &providers.UserInfo{Issuer: "https://dex.example.test", ID: user})
+}
+
 // tool calls an MCP tool as user and answers its text and whether it is an
 // error.
 func (h *harness) tool(user, name string, args map[string]any) (string, bool) {
 	h.t.Helper()
 	raw, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
 	require.NoError(h.t, err)
-	resp := h.mcp.HandleMessage(context.WithValue(h.ctx, userKey{}, user), raw)
+	resp := h.mcp.HandleMessage(h.as(user), raw)
 	out, err := json.Marshal(resp)
 	require.NoError(h.t, err)
 	var parsed struct {
@@ -574,7 +659,7 @@ func (h *harness) call(user, method, path string, body any) (int, []byte) {
 		require.NoError(h.t, err)
 		reader = bytes.NewReader(raw)
 	}
-	req := httptest.NewRequestWithContext(context.WithValue(h.ctx, userKey{}, user), method, path, reader)
+	req := httptest.NewRequestWithContext(h.as(user), method, path, reader)
 	rec := httptest.NewRecorder()
 	h.rest.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.Bytes()

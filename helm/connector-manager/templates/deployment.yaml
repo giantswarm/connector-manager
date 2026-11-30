@@ -33,8 +33,9 @@ spec:
             - --mcp-listen=:{{ .Values.service.mcpPort }}
             - --mcp-path={{ .Values.mcp.path }}
             - --namespace={{ include "connector-manager.musterNamespace" . }}
-            {{- with .Values.namespaces.selector }}
-            - --namespace-selector={{ toJson . }}
+            {{- /* {} selects every namespace: only null selects none. */}}
+            {{- if not (kindIs "invalid" .Values.namespaces.selector) }}
+            - --namespace-selector={{ toJson .Values.namespaces.selector }}
             {{- end }}
             {{- if .Values.oauth.enabled }}
             - --enable-oauth

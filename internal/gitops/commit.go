@@ -17,6 +17,7 @@ import (
 	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
+	"github.com/giantswarm/connector-manager/internal/connector"
 )
 
 // Directory is the directory connector-manager writes its files to, under the
@@ -186,11 +187,20 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		Kustomization: loc.kustomization, Branch: branch, Author: gh.Login,
 	}
 	for _, f := range plan.Files {
-		file := File{Path: f.Path, Action: string(f.Action)}
+		shown := File{Path: f.Path, Action: string(f.Action)}
 		if req.DryRun {
-			file.Content = string(f.Content)
+			shown.Content = string(f.Content)
+			// The connector's file is shown with its header values hidden,
+			// as get shows them.
+			if f.Path == file && req.Write != nil && len(f.Content) > 0 {
+				raw, err := sigsyaml.Marshal(connector.WithHeadersHidden(req.Write).Object)
+				if err != nil {
+					return nil, fmt.Errorf("render connector %s: %w", obj.GetName(), err)
+				}
+				shown.Content = string(raw)
+			}
 		}
-		res.Files = append(res.Files, file)
+		res.Files = append(res.Files, shown)
 	}
 	if req.Remove != nil && !loc.prune {
 		res.LiveSteps = append(res.LiveSteps, fmt.Sprintf("Flux does not prune Kustomization %s (spec.prune false): after the merge the connector stays on the installation; delete it then with mode apply", loc.kustomization))

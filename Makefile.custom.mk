@@ -12,8 +12,9 @@ docker-build: build-linux-amd64 ## Build a local dev image (TAG=connector-manage
 
 .PHONY: test-envtest
 test-envtest: ## Run the tests against a real kube-apiserver (downloads one with setup-envtest).
-	KUBEBUILDER_ASSETS="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use -p path)" \
-		go test ./... -run Envtest -count=1 -v
+	@assets="$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use -p path)" && test -n "$$assets" \
+		|| { echo "setup-envtest found no kube-apiserver" >&2; exit 1; }; \
+		KUBEBUILDER_ASSETS="$$assets" go test ./... -run Envtest -count=1 -v
 
 .PHONY: tools-doc
 tools-doc: ## Regenerate docs/tools.md from the registered tools (TestToolsDocIsCurrent keeps it current).

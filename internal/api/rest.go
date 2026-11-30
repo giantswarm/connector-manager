@@ -72,7 +72,7 @@ func (r writeRequest) write(name string) service.Write {
 	return service.Write{Namespace: r.Namespace, Name: name, Mode: r.Mode, DryRun: r.DryRun}
 }
 
-func (r writeRequest) spec() (*connector.Spec, error) {
+func (r writeRequest) spec() (connector.Spec, error) {
 	if len(bytes.TrimSpace(r.Spec)) == 0 || bytes.Equal(bytes.TrimSpace(r.Spec), []byte("null")) {
 		return nil, fmt.Errorf("%w: spec is required", apperr.ErrInvalid)
 	}

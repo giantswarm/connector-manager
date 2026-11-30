@@ -21,8 +21,19 @@ spec:
     - Egress
   ingress:
     {{- with .Values.networkPolicy.musterPeers }}
+    {{- /*
+    A peer with a podSelector alone selects pods of the release namespace: when
+    muster runs in another one (namespaces.default), the peer is held to it.
+    */}}
+    {{- $musterNamespace := include "connector-manager.musterNamespace" $ }}
     - from:
-        {{- toYaml . | nindent 8 }}
+        {{- range . }}
+        {{- $peer := deepCopy . }}
+        {{- if and $peer.podSelector (not $peer.namespaceSelector) (ne $musterNamespace $.Release.Namespace) }}
+        {{- $_ := set $peer "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $musterNamespace)) }}
+        {{- end }}
+        {{- toYaml (list $peer) | nindent 8 }}
+        {{- end }}
       ports:
         - protocol: TCP
           port: {{ $.Values.service.mcpPort }}

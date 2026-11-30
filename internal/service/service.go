@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -207,10 +208,7 @@ func (s *Service) Get(ctx context.Context, namespace, name string) (*connector.C
 
 // view is a stored connector as get and list answer it.
 func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*connector.Connector, error) {
-	c, err := connector.FromObject(obj)
-	if err != nil {
-		return nil, err
-	}
+	c := connector.FromObject(obj)
 	owner, err := gitops.Applying(ctx, s.clients.Own().Dynamic, obj)
 	if err != nil {
 		return nil, err
@@ -222,7 +220,7 @@ func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*co
 }
 
 // Create creates a connector.
-func (s *Service) Create(ctx context.Context, w Write, spec *connector.Spec) (res *Result, err error) {
+func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
 	defer func() { s.audit(ctx, "create_connector", w, err) }()
 	if w, err = s.prepare(w); err != nil {
 		return nil, err
@@ -233,7 +231,7 @@ func (s *Service) Create(ctx context.Context, w Write, spec *connector.Spec) (re
 	if err := connector.RefuseOwnedOnCreate(spec); err != nil {
 		return nil, err
 	}
-	if err := connector.RefusePlainCredentials(spec); err != nil {
+	if err := connector.RefusePlainCredentials(connector.Headers(spec), nil); err != nil {
 		return nil, err
 	}
 	caller, err := s.authorize(ctx, w.Namespace, "", "create")
@@ -243,11 +241,8 @@ func (s *Service) Create(ctx context.Context, w Write, spec *connector.Spec) (re
 	if err := s.served(ctx, w.Namespace); err != nil {
 		return nil, err
 	}
-	obj, err := connector.Object(w.Namespace, w.Name, spec)
-	if err != nil {
-		return nil, err
-	}
-	written, err := caller.Dynamic.Resource(connector.GVR).Namespace(w.Namespace).Create(ctx, obj, metav1.CreateOptions{DryRun: s.dryRun(w), FieldManager: fieldManager})
+	obj := connector.Object(w.Namespace, w.Name, spec)
+	written, err := caller.Dynamic.Resource(connector.GVR).Namespace(w.Namespace).Create(ctx, obj, metav1.CreateOptions{DryRun: s.dryRun(w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return nil, kubeError(err, "create connector "+w.Namespace+"/"+w.Name)
 	}
@@ -260,15 +255,12 @@ func (s *Service) Create(ctx context.Context, w Write, spec *connector.Spec) (re
 
 // Update replaces a connector's spec; the approval settings, the suspension
 // and the restart request keep their stored values.
-func (s *Service) Update(ctx context.Context, w Write, spec *connector.Spec) (res *Result, err error) {
+func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
 	defer func() { s.audit(ctx, "update_connector", w, err) }()
 	if spec == nil {
 		return nil, fmt.Errorf("%w: spec is required", apperr.ErrInvalid)
 	}
-	if err := connector.RefusePlainCredentials(spec); err != nil {
-		return nil, err
-	}
-	return s.modify(ctx, &w, "update_connector", "update", "Update", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	return s.modify(ctx, &w, "update_connector", "update", "Update", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, []string, error) {
 		return connector.Replace(stored, spec)
 	})
 }
@@ -281,13 +273,13 @@ func (s *Service) Suspend(ctx context.Context, w Write, suspended bool) (res *Re
 	if !suspended {
 		verb = "Resume"
 	}
-	return s.modify(ctx, &w, "suspend_connector", strings.ToLower(verb), verb, func(stored *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	return s.modify(ctx, &w, "suspend_connector", strings.ToLower(verb), verb, func(stored *unstructured.Unstructured) (*unstructured.Unstructured, []string, error) {
 		out := stored.DeepCopy()
 		if suspended {
-			return out, unstructured.SetNestedField(out.Object, true, "spec", "suspended")
+			return out, storedHeaders(stored), unstructured.SetNestedField(out.Object, true, "spec", "suspended")
 		}
 		unstructured.RemoveNestedField(out.Object, "spec", "suspended")
-		return out, nil
+		return out, storedHeaders(stored), nil
 	})
 }
 
@@ -295,10 +287,16 @@ func (s *Service) Suspend(ctx context.Context, w Write, suspended bool) (res *Re
 // reconnects it.
 func (s *Service) Restart(ctx context.Context, w Write) (res *Result, err error) {
 	defer func() { s.audit(ctx, "restart_connector", w, err) }()
-	return s.modify(ctx, &w, "restart_connector", "restart", "Restart", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	return s.modify(ctx, &w, "restart_connector", "restart", "Restart", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, []string, error) {
 		out := stored.DeepCopy()
-		return out, unstructured.SetNestedField(out.Object, s.now().UTC().Format(time.RFC3339), "spec", "restartRequestedAt")
+		return out, storedHeaders(stored), unstructured.SetNestedField(out.Object, s.now().UTC().Format(time.RFC3339), "spec", "restartRequestedAt")
 	})
+}
+
+// storedHeaders names the plain headers a connector stores.
+func storedHeaders(obj *unstructured.Unstructured) []string {
+	headers, _, _ := unstructured.NestedMap(obj.Object, "spec", "headers")
+	return slices.Collect(maps.Keys(headers))
 }
 
 // Delete deletes a connector. A Secret it names stays: connector-manager
@@ -308,10 +306,10 @@ func (s *Service) Delete(ctx context.Context, w Write) (res *Result, err error) 
 	return s.modify(ctx, &w, "delete_connector", "delete", "Delete", nil)
 }
 
-// modify is a change of a stored connector: change makes the new object,
-// nil deletes it. tool names the tool in the pull request, verb the change in
+// modify is a change of a stored connector: change makes the new object and
+// names the stored headers it keeps unchanged; nil deletes it. tool names the tool in the pull request, verb the change in
 // its branch, title in its summary.
-func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string, change func(*unstructured.Unstructured) (*unstructured.Unstructured, error)) (*Result, error) {
+func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string, change func(*unstructured.Unstructured) (*unstructured.Unstructured, []string, error)) (*Result, error) {
 	prepared, err := s.prepare(*w)
 	if err != nil {
 		return nil, err
@@ -357,11 +355,20 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		}
 		return res, nil
 	}
-	desired, err := change(stored)
+	desired, kept, err := change(stored)
 	if err != nil {
 		return nil, err
 	}
-	written, err := resource.Update(ctx, desired, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager})
+	// A header kept as stored is the store's already, live. Mode commit puts
+	// every header into a file in git, so there every value is checked.
+	if w.Mode == ModeCommit {
+		kept = nil
+	}
+	spec, _, _ := unstructured.NestedMap(desired.Object, "spec")
+	if err := connector.RefusePlainCredentials(connector.Headers(spec), kept); err != nil {
+		return nil, err
+	}
+	written, err := resource.Update(ctx, desired, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return nil, kubeError(err, verb+" connector "+w.Namespace+"/"+w.Name)
 	}
@@ -374,11 +381,7 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 
 // applied is a write's answer in mode apply.
 func (s *Service) applied(w Write, written *unstructured.Unstructured) (*Result, error) {
-	c, err := connector.FromObject(written)
-	if err != nil {
-		return nil, err
-	}
-	res := &Result{Mode: ModeApply, DryRun: w.DryRun, Connector: c, Next: "muster reconciles the connector; its status shows in get_connector"}
+	res := &Result{Mode: ModeApply, DryRun: w.DryRun, Connector: connector.FromObject(written), Next: "muster reconciles the connector; its status shows in get_connector"}
 	if w.DryRun {
 		res.Next = "the API server admitted the change as you; re-run without dryRun to write it"
 	}

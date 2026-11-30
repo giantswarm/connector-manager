@@ -1,6 +1,7 @@
 package connector
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +26,7 @@ func TestRefusePlainCredentials(t *testing.T) {
 		{headers: map[string]string{"X-Forward": "Bearer v4lue-6"}, refused: true},
 		{headers: map[string]string{"X-Forward": "basic v4lue-7"}, refused: true},
 	} {
-		err := RefusePlainCredentials(&Spec{Headers: tc.headers})
+		err := RefusePlainCredentials(tc.headers, nil)
 		if !tc.refused {
 			assert.NoError(t, err, "%v", tc.headers)
 			continue
@@ -35,21 +36,15 @@ func TestRefusePlainCredentials(t *testing.T) {
 			assert.NotContains(t, err.Error(), value, "the refusal does not repeat the value")
 		}
 	}
-}
-
-func TestDecodeSpecRefusesWhatTheseToolsDoNotWrite(t *testing.T) {
-	_, err := DecodeSpec([]byte(`{"type":"sse","url":"https://x.example.com","approval":{"rule":"Allow"}}`))
-	require.ErrorIs(t, err, apperr.ErrInvalid)
-	assert.Contains(t, err.Error(), "spec.approval")
-	_, err = DecodeSpec([]byte(`{"type":"sse","url":"https://x.example.com","urll":"typo"}`))
-	require.ErrorIs(t, err, apperr.ErrInvalid, "an unknown field is a mistake, not dropped")
+	assert.NoError(t, RefusePlainCredentials(map[string]string{"X-Session-Region": "eu"}, []string{"X-Session-Region"}), "a header kept as stored is not checked")
 }
 
 func stored() *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"spec": map[string]any{
-			"type": "streamable-http", "url": "https://old.example.com/mcp",
+			"type": "streamable-http", "url": "https://old.example.com/mcp", "timeout": int64(30),
 			"headers":            map[string]any{"X-Muster-Toolset": "ops", "X-Tenant": "acme"},
+			"requestMeta":        map[string]any{"AWS_REGION": "eu-west-1"},
 			"approval":           map[string]any{"rule": "Ask"},
 			"suspended":          true,
 			"restartRequestedAt": "2026-11-30T10:00:00Z",
@@ -62,20 +57,34 @@ func stored() *unstructured.Unstructured {
 	return obj
 }
 
-// TestReplaceRoundTripsAGet: what get answers, edited and sent back as an
-// update, keeps the hidden header values and the fields other tools own.
-func TestReplaceRoundTripsAGet(t *testing.T) {
-	read, err := FromObject(stored())
+// roundTrip is what a client sends back after a get: the JSON of the read
+// spec.
+func roundTrip(t *testing.T, spec Spec) Spec {
+	t.Helper()
+	raw, err := json.Marshal(spec)
 	require.NoError(t, err)
-	require.Equal(t, Hidden, read.Spec.Headers["X-Tenant"])
-	read.Spec.URL = "https://new.example.com/mcp"
-	read.Spec.Headers["X-Tenant"] = "globex"
+	out, err := DecodeSpec(raw)
+	require.NoError(t, err)
+	return out
+}
 
-	out, err := Replace(stored(), &read.Spec)
+// TestReplaceRoundTripsAGet: what get answers, edited and sent back as an
+// update, keeps the hidden header values, the fields other tools own, and
+// every field the stored spec has, those muster's Go types lack included.
+func TestReplaceRoundTripsAGet(t *testing.T) {
+	read := FromObject(stored())
+	require.Equal(t, Hidden, read.Spec["headers"].(map[string]any)["X-Tenant"])
+	sent := roundTrip(t, read.Spec)
+	sent["url"] = "https://new.example.com/mcp"
+	sent["headers"].(map[string]any)["X-Tenant"] = "globex"
+
+	out, kept, err := Replace(stored(), sent)
 	require.NoError(t, err)
 	spec := out.Object["spec"].(map[string]any)
 	assert.Equal(t, "https://new.example.com/mcp", spec["url"])
 	assert.Equal(t, map[string]any{"X-Muster-Toolset": "ops", "X-Tenant": "globex"}, spec["headers"], "a hidden header keeps its stored value, a new value replaces it")
+	assert.Equal(t, []string{"X-Muster-Toolset"}, kept)
+	assert.Equal(t, map[string]any{"AWS_REGION": "eu-west-1"}, spec["requestMeta"])
 	assert.Equal(t, map[string]any{"rule": "Ask"}, spec["approval"])
 	assert.Equal(t, true, spec["suspended"])
 	assert.Equal(t, "2026-11-30T10:00:00Z", spec["restartRequestedAt"])
@@ -83,20 +92,15 @@ func TestReplaceRoundTripsAGet(t *testing.T) {
 }
 
 func TestReplaceRefusesAChangeOfWhatOtherToolsOwn(t *testing.T) {
-	spec, err := DecodeSpec([]byte(`{"type":"streamable-http","url":"https://old.example.com/mcp","suspended":false}`))
-	require.NoError(t, err)
-	_, err = Replace(stored(), spec)
-	require.NoError(t, err, "false is the zero value, sent as nothing: suspended stays")
-
 	resumed := stored()
 	unstructured.RemoveNestedField(resumed.Object, "spec", "suspended")
-	spec.Suspended = true
-	_, err = Replace(resumed, spec)
+	_, _, err := Replace(resumed, Spec{"type": "streamable-http", "url": "https://x.example.com", "suspended": true})
 	require.ErrorIs(t, err, apperr.ErrInvalid)
 	assert.Contains(t, err.Error(), "suspend_connector")
 
-	spec, err = DecodeSpec([]byte(`{"type":"streamable-http","url":"https://x.example.com","headers":{"X-Unknown":"(hidden)"}}`))
-	require.NoError(t, err)
-	_, err = Replace(stored(), spec)
+	_, _, err = Replace(stored(), Spec{"type": "streamable-http", "url": "https://x.example.com", "approval": map[string]any{"rule": "Allow"}})
+	require.ErrorIs(t, err, apperr.ErrInvalid)
+
+	_, _, err = Replace(stored(), Spec{"type": "streamable-http", "url": "https://x.example.com", "headers": map[string]any{"X-Unknown": Hidden}})
 	require.ErrorIs(t, err, apperr.ErrInvalid, "a hidden value of a header the connector does not store")
 }

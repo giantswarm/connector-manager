@@ -215,7 +215,11 @@ func (t *tools) getInfo(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallTo
 }
 
 func (t *tools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	connectors, err := t.svc.List(ctx, req.GetString(argNamespace, ""))
+	namespace, err := stringArg(req, argNamespace)
+	if err != nil {
+		return errResult(err), nil
+	}
+	connectors, err := t.svc.List(ctx, namespace)
 	if err != nil {
 		return errResult(err), nil
 	}
@@ -223,7 +227,11 @@ func (t *tools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 }
 
 func (t *tools) get(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	c, err := t.svc.Get(ctx, req.GetString(argNamespace, ""), req.GetString(argName, ""))
+	w, err := writeOf(req)
+	if err != nil {
+		return errResult(err), nil
+	}
+	c, err := t.svc.Get(ctx, w.Namespace, w.Name)
 	if err != nil {
 		return errResult(err), nil
 	}
@@ -231,51 +239,102 @@ func (t *tools) get(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 }
 
 func (t *tools) create(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	spec, err := specArg(req)
+	w, spec, err := writeWithSpec(req)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return writeResult(t.svc.Create(ctx, writeOf(req), spec))
+	return writeResult(t.svc.Create(ctx, w, spec))
 }
 
 func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	spec, err := specArg(req)
+	w, spec, err := writeWithSpec(req)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return writeResult(t.svc.Update(ctx, writeOf(req), spec))
+	return writeResult(t.svc.Update(ctx, w, spec))
 }
 
 func (t *tools) deleteConnector(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return writeResult(t.svc.Delete(ctx, writeOf(req)))
+	w, err := writeOf(req)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return writeResult(t.svc.Delete(ctx, w))
 }
 
 func (t *tools) suspend(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return writeResult(t.svc.Suspend(ctx, writeOf(req), req.GetBool(argSuspended, true)))
+	w, err := writeOf(req)
+	if err != nil {
+		return errResult(err), nil
+	}
+	suspended, err := boolArg(req, argSuspended, true)
+	if err != nil {
+		return errResult(err), nil
+	}
+	return writeResult(t.svc.Suspend(ctx, w, suspended))
 }
 
 func (t *tools) restart(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return writeResult(t.svc.Restart(ctx, writeOf(req)))
-}
-
-func writeOf(req mcp.CallToolRequest) service.Write {
-	return service.Write{
-		Namespace: req.GetString(argNamespace, ""), Name: req.GetString(argName, ""),
-		Mode: req.GetString(argMode, ""), DryRun: req.GetBool(argDryRun, false),
-	}
-}
-
-// specArg decodes the spec argument into muster's types.
-func specArg(req mcp.CallToolRequest) (*connector.Spec, error) {
-	raw, ok := req.GetArguments()[argSpec]
-	if !ok || raw == nil {
-		return nil, fmt.Errorf("%w: spec is required", apperr.ErrInvalid)
-	}
-	encoded, err := json.Marshal(raw)
+	w, err := writeOf(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: spec: %v", apperr.ErrInvalid, err)
+		return errResult(err), nil
 	}
-	return connector.DecodeSpec(encoded)
+	return writeResult(t.svc.Restart(ctx, w))
+}
+
+// writeOf reads a call's connector, mode and dryRun. An argument of the
+// wrong type is refused, never read as its default: a dryRun of "yes" must
+// not become a live write.
+func writeOf(req mcp.CallToolRequest) (service.Write, error) {
+	var w service.Write
+	var err error
+	if w.Namespace, err = stringArg(req, argNamespace); err != nil {
+		return w, err
+	}
+	if w.Name, err = stringArg(req, argName); err != nil {
+		return w, err
+	}
+	if w.Mode, err = stringArg(req, argMode); err != nil {
+		return w, err
+	}
+	w.DryRun, err = boolArg(req, argDryRun, false)
+	return w, err
+}
+
+func writeWithSpec(req mcp.CallToolRequest) (service.Write, connector.Spec, error) {
+	w, err := writeOf(req)
+	if err != nil {
+		return w, nil, err
+	}
+	spec, ok := req.GetArguments()[argSpec].(map[string]any)
+	if !ok {
+		return w, nil, fmt.Errorf("%w: spec is required, a JSON object (a muster MCPServer spec)", apperr.ErrInvalid)
+	}
+	return w, spec, nil
+}
+
+func stringArg(req mcp.CallToolRequest, name string) (string, error) {
+	v, ok := req.GetArguments()[name]
+	if !ok || v == nil {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("%w: %s must be a string", apperr.ErrInvalid, name)
+	}
+	return s, nil
+}
+
+func boolArg(req mcp.CallToolRequest, name string, def bool) (bool, error) {
+	v, ok := req.GetArguments()[name]
+	if !ok || v == nil {
+		return def, nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return false, fmt.Errorf("%w: %s must be true or false", apperr.ErrInvalid, name)
+	}
+	return b, nil
 }
 
 func writeResult(res *service.Result, err error) (*mcp.CallToolResult, error) {
