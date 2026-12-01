@@ -189,8 +189,8 @@ github.com/giantswarm/mcp-toolkit v0.15.0 h1:ls2oTnLpefo9r0CYi2cvLcpDUiLUQQg37VX
 github.com/giantswarm/mcp-toolkit v0.15.0/go.mod h1:5UaRc33/2JVBwtZKEnKxb9wIb5WixKHMEXDH8FLHrzo=
 github.com/giantswarm/mcp-toolkit/k8s v0.1.1 h1:KC381ujW0KnrVGwAiTWVjumTDiKPTzU8KSeHu1LAL24=
 github.com/giantswarm/mcp-toolkit/k8s v0.1.1/go.mod h1:d+zx97K4YZMfRhfUiwxR3490YMPD3LnHGey2xcmodqg=
-github.com/giantswarm/mcp-toolkit/telemetry v0.1.0 h1:NGpD274MxJs4NATtEBycoy9SzSJ4Rfb3UYE40gU4hi0=
-github.com/giantswarm/mcp-toolkit/telemetry v0.1.0/go.mod h1:1ts4TRPB1lhCv+ejw4g4zUbCVzjSqF4yQp3+W95uvok=
+github.com/giantswarm/mcp-toolkit/telemetry v0.1.1 h1:quKzabXlRbfGSzMiQvN0S4NFq00mY3oumYv9GxXt1dE=
+github.com/giantswarm/mcp-toolkit/telemetry v0.1.1/go.mod h1:1ts4TRPB1lhCv+ejw4g4zUbCVzjSqF4yQp3+W95uvok=
 github.com/giantswarm/muster/v5 v5.66.2 h1:L6Ta6YYxjU5oxvf2hraegf/dn1P3RyNWO21QodzBBsM=
 github.com/giantswarm/muster/v5 v5.66.2/go.mod h1:5Rr4i9UWygTXFcsICVMeTz0LHge7ydJR2gp+zf2Hd9E=
 github.com/go-jose/go-jose/v4 v4.1.9 h1:pKfeQkig1NmgK4hJrZYXLEYURXfoJB61Larw0uIW4gY=
