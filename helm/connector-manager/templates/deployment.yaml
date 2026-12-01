@@ -1,0 +1,135 @@
+{{- $githubExchange := include "connector-manager.githubTokenExchange" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "connector-manager.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "labels.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "labels.common" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "connector-manager.serviceAccountName" . }}
+      {{- /* The ServiceAccount reads namespaces and Flux objects. */}}
+      automountServiceAccountToken: true
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ .Chart.Name }}
+          image: "{{ .Values.registry.domain }}/{{ .Values.image.name }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          args:
+            - serve
+            - --listen=:{{ .Values.service.port }}
+            - --mcp-listen=:{{ .Values.service.mcpPort }}
+            - --mcp-path={{ .Values.mcp.path }}
+            - --namespace={{ include "connector-manager.musterNamespace" . }}
+            {{- /* {} selects every namespace: only null selects none. */}}
+            {{- if not (kindIs "invalid" .Values.namespaces.selector) }}
+            - --namespace-selector={{ toJson .Values.namespaces.selector }}
+            {{- end }}
+            {{- if .Values.oauth.enabled }}
+            - --enable-oauth
+            {{- end }}
+            {{- if $githubExchange }}
+            {{- with .Values.github.tokenExchange }}
+            - --github-token-exchange-endpoint={{ .tokenEndpoint }}
+            - --github-token-exchange-audience={{ .audience }}
+            {{- if .clientID }}
+            - --github-token-exchange-client-id={{ .clientID }}
+            {{- else }}
+            - --github-token-exchange-client-id-file=/etc/connector-manager/github-token-exchange/client-id
+            {{- end }}
+            - --github-token-exchange-client-secret-file=/etc/connector-manager/github-token-exchange/client-secret
+            {{- if .caSecretName }}
+            - --github-token-exchange-ca-file=/etc/connector-manager/github-token-exchange-ca/ca.crt
+            {{- end }}
+            {{- end }}
+            - --github-api-url={{ .Values.github.apiURL }}
+            {{- end }}
+            {{- if .Values.logging.verbose }}
+            - --verbose
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- if .Values.oauth.enabled }}
+            {{- /*
+            mcp-oauth as a resource server only: muster forwards the person's
+            ID token and the portal sends it; both are validated against the
+            OpenID Provider's keys, and the token is what the Kubernetes API
+            sees. connector-manager runs no authorization server of its own.
+            */}}
+            - name: OAUTH_ISSUER
+              value: {{ include "connector-manager.oauthIssuer" . | quote }}
+            - name: OAUTH_ENABLE_AUTHORIZATION_SERVER
+              value: "false"
+            - name: OAUTH_AUTHORIZATION_SERVERS
+              value: {{ include "connector-manager.idpIssuer" . | quote }}
+            - name: OAUTH_TRUSTED_ISSUERS
+              value: {{ include "connector-manager.trustedIssuers" . | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+            - name: mcp
+              containerPort: {{ .Values.service.mcpPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- if or .Values.oauth.idp.caSecret.name $githubExchange }}
+          volumeMounts:
+            {{- if .Values.oauth.idp.caSecret.name }}
+            - name: idp-ca
+              mountPath: /etc/connector-manager/idp-ca
+              readOnly: true
+            {{- end }}
+            {{- if $githubExchange }}
+            - name: github-token-exchange
+              mountPath: /etc/connector-manager/github-token-exchange
+              readOnly: true
+            {{- if .Values.github.tokenExchange.caSecretName }}
+            - name: github-token-exchange-ca
+              mountPath: /etc/connector-manager/github-token-exchange-ca
+              readOnly: true
+            {{- end }}
+            {{- end }}
+          {{- end }}
+      {{- if or .Values.oauth.idp.caSecret.name $githubExchange }}
+      volumes:
+        {{- with .Values.oauth.idp.caSecret.name }}
+        - name: idp-ca
+          secret:
+            secretName: {{ . }}
+        {{- end }}
+        {{- if $githubExchange }}
+        - name: github-token-exchange
+          secret:
+            secretName: {{ .Values.github.tokenExchange.existingSecret }}
+        {{- with .Values.github.tokenExchange.caSecretName }}
+        - name: github-token-exchange-ca
+          secret:
+            secretName: {{ . }}
+        {{- end }}
+        {{- end }}
+      {{- end }}

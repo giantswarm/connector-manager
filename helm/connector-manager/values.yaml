@@ -7,6 +7,163 @@
 #
 image:
   name: "giantswarm/connector-manager"
+  # -- Image tag; empty is the chart's appVersion.
   tag: ""
+  pullPolicy: IfNotPresent  # @schema enum: [Always, IfNotPresent, Never]
 registry:
   domain: gsoci.azurecr.io
+
+replicaCount: 1
+
+logging:
+  # -- Debug logging.
+  verbose: false
+
+service:
+  type: ClusterIP  # @schema enum: [ClusterIP, NodePort, LoadBalancer]
+  # -- Port of the REST API (the portal, through the gateway) and the health
+  # endpoints.
+  port: 8080
+  # -- Port of the MCP endpoint, a listener of its own that the network policy
+  # opens to muster alone.
+  mcpPort: 8081
+
+mcp:
+  # -- Path of the MCP endpoint.
+  path: /mcp
+
+namespaces:
+  # -- muster's namespace, where a call that names no namespace acts and where
+  # the registration goes. Empty is the release namespace.
+  default: ""
+  # -- muster's `mcpServerNamespaceSelector`: the other namespaces whose
+  # connectors muster serves, as a label selector (matchLabels,
+  # matchExpressions). null: none (organizations off); `{}`: every namespace.
+  # Keep it equal to muster's, or the two disagree on what is served.
+  selector: null  # @schema type: [object, null]; additionalProperties: true
+
+oauth:
+  # -- Require the person's ID token on both listeners and act as the person at
+  # the Kubernetes API. Off, calls act with the ServiceAccount, which may write
+  # no connector: for a local development setup only.
+  enabled: true
+  # -- Public base URL of this server (`OAUTH_ISSUER`); empty derives
+  # `https://<fullname>.<global.domain>`.
+  issuer: ""
+  idp:
+    # -- Issuer of the OpenID Provider people sign in with (Dex); empty is
+    # `global.identity.issuerUrl`.
+    issuer: ""
+    # -- Audiences of the ID tokens accepted besides
+    # `muster.mcpServer.auth.requiredAudiences`; empty is
+    # `global.identity.clientId`, the portal's client.
+    audiences: []  # @schema item: string
+    caSecret:
+      # -- Secret with the CA bundle of a provider with a private certificate.
+      name: ""
+      key: ca.crt
+
+github:
+  # -- GitHub REST API base URL for commit mode.
+  apiURL: https://api.github.com
+  tokenExchange:
+    # -- RFC 8693 endpoint of muster's token broker that releases the person's
+    # GitHub App user access token. Empty: commit mode is off.
+    tokenEndpoint: ""
+    # -- The provider App (muster's name) whose grant the broker releases.
+    audience: ""
+    # -- The exchange client's ID; empty reads `client-id` of existingSecret.
+    clientID: ""
+    # -- Secret with the exchange client's `client-secret` (and `client-id`).
+    existingSecret: ""
+    # -- Secret with a CA bundle (`ca.crt`) for the broker.
+    caSecretName: ""
+
+muster:
+  mcpServer:
+    # -- Register connector-manager in muster (its MCPServer in muster's
+    # namespace), so muster offers its tools.
+    enabled: true
+    name: connector-manager
+    autoStart: true
+    description: "Create, change, suspend, restart and remove the connectors muster serves"
+    # -- `ui.giantswarm.io/display-name` of the registration.
+    displayName: Connectors
+    # -- Further labels of the registration.
+    labels: {}  # @schema additionalProperties: true
+    auth:
+      # -- muster forwards the session's ID token, which connector-manager
+      # presents at the Kubernetes API.
+      forwardToken: true
+      # -- Audiences muster requests at login for the Kubernetes API server;
+      # empty is `global.identity.kubernetes.audiences`.
+      requiredAudiences: []  # @schema item: string
+    # -- The registration's tool approval (`spec.approval`). Every tool is
+    # listed: reads Allow, writes Ask, since a write can point muster's
+    # traffic somewhere else. `null` renders none.
+    approval:
+      rule: Ask  # @schema enum: [Allow, Ask, Block]
+      tools:  # @schema skipProperties: true; additionalProperties: {type: string, enum: [Allow, Ask, Block]}
+        get_info: Allow
+        list_connectors: Allow
+        get_connector: Allow
+        create_connector: Ask
+        update_connector: Ask
+        delete_connector: Ask
+        suspend_connector: Ask
+        restart_connector: Ask
+
+rbac:
+  # -- The ServiceAccount's ClusterRole: read namespaces and Flux
+  # Kustomizations and GitRepositories. Nothing else: no connector, no Secret.
+  create: true
+
+serviceAccount:
+  create: true
+  # -- Name; empty is the release's full name.
+  name: ""
+
+networkPolicy:
+  enabled: true
+  # -- Peers admitted to the MCP port: muster's pods.
+  musterPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: muster
+  # -- Peers admitted to the REST port: the gateway in front of the HTTPRoute.
+  gatewayPeers: []  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
+  # -- Egress to the Kubernetes API, the OpenID Provider's JWKS, muster's
+  # broker and GitHub (TCP 443 and 6443).
+  allowEgressHTTPS: true
+
+httpRoute:
+  # -- Expose the REST API (`/api/v1` only) through a Gateway API HTTPRoute.
+  # The MCP endpoint is never exposed.
+  enabled: false
+  parentRefs: []  # @schema item: object ; itemProperties: {name: {type: string}, namespace: {type: string}, sectionName: {type: string}, kind: {type: string}, group: {type: string}, port: {type: integer}}
+  hostnames: []  # @schema item: string
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

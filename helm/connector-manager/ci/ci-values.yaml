@@ -2,4 +2,10 @@
 # app-build-suite passes this file to `helm template` (see `helm-template-extra-values` in .abs/main.yaml),
 # so a value the chart marks `required` and cannot default (an external endpoint, say) is filled here.
 # These values are only used by CI; they are never installed.
-{}
+global:
+  domain: example.test
+  identity:
+    issuerUrl: https://dex.example.test
+    clientId: agent-platform
+    kubernetes:
+      audiences: [dex-k8s-authenticator]

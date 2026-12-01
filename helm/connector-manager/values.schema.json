@@ -40,6 +40,42 @@
         "gcpProject": {
             "type": "string"
         },
+        "github": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "apiURL": {
+                    "type": "string",
+                    "description": "GitHub REST API base URL for commit mode."
+                },
+                "tokenExchange": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "audience": {
+                            "type": "string",
+                            "description": "The provider App (muster's name) whose grant the broker releases."
+                        },
+                        "caSecretName": {
+                            "type": "string",
+                            "description": "Secret with a CA bundle (`ca.crt`) for the broker."
+                        },
+                        "clientID": {
+                            "type": "string",
+                            "description": "The exchange client's ID; empty reads `client-id` of existingSecret."
+                        },
+                        "existingSecret": {
+                            "type": "string",
+                            "description": "Secret with the exchange client's `client-secret` (and `client-id`)."
+                        },
+                        "tokenEndpoint": {
+                            "type": "string",
+                            "description": "RFC 8693 endpoint of muster's token broker that releases the person's GitHub App user access token. Empty: commit mode is off."
+                        }
+                    }
+                }
+            }
+        },
         "global": {
             "type": [
                 "object",
@@ -58,6 +94,49 @@
             "type": "object",
             "additionalProperties": true
         },
+        "httpRoute": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Expose the REST API (`/api/v1` only) through a Gateway API HTTPRoute. The MCP endpoint is never exposed."
+                },
+                "hostnames": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "parentRefs": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "group": {
+                                "type": "string"
+                            },
+                            "kind": {
+                                "type": "string"
+                            },
+                            "name": {
+                                "type": "string"
+                            },
+                            "namespace": {
+                                "type": "string"
+                            },
+                            "port": {
+                                "type": "integer"
+                            },
+                            "sectionName": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "image": {
             "type": "object",
             "additionalProperties": false,
@@ -65,16 +144,269 @@
                 "name": {
                     "type": "string"
                 },
+                "pullPolicy": {
+                    "type": "string",
+                    "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never"
+                    ]
+                },
                 "tag": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "Image tag; empty is the chart's appVersion."
+                }
+            }
+        },
+        "logging": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "verbose": {
+                    "type": "boolean",
+                    "description": "Debug logging."
                 }
             }
         },
         "managementCluster": {
             "type": "string"
         },
+        "mcp": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Path of the MCP endpoint."
+                }
+            }
+        },
+        "muster": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "mcpServer": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "description": {
+                            "type": "string"
+                        },
+                        "approval": {
+                            "type": "object",
+                            "description": "The registration's tool approval (`spec.approval`). Every tool is listed: reads Allow, writes Ask, since a write can point muster's traffic somewhere else. `null` renders none.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "rule": {
+                                    "type": "string",
+                                    "enum": [
+                                        "Allow",
+                                        "Ask",
+                                        "Block"
+                                    ]
+                                },
+                                "tools": {
+                                    "type": "object",
+                                    "additionalProperties": {
+                                        "type": "string",
+                                        "enum": [
+                                            "Allow",
+                                            "Ask",
+                                            "Block"
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "auth": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "forwardToken": {
+                                    "type": "boolean",
+                                    "description": "muster forwards the session's ID token, which connector-manager presents at the Kubernetes API."
+                                },
+                                "requiredAudiences": {
+                                    "type": "array",
+                                    "description": "Audiences muster requests at login for the Kubernetes API server; empty is `global.identity.kubernetes.audiences`.",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        },
+                        "autoStart": {
+                            "type": "boolean"
+                        },
+                        "displayName": {
+                            "type": "string",
+                            "description": "`ui.giantswarm.io/display-name` of the registration."
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Register connector-manager in muster (its MCPServer in muster's namespace), so muster offers its tools."
+                        },
+                        "labels": {
+                            "type": "object",
+                            "description": "Further labels of the registration.",
+                            "additionalProperties": true
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "namespaces": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "default": {
+                    "type": "string",
+                    "description": "muster's namespace, where a call that names no namespace acts and where the registration goes. Empty is the release namespace."
+                },
+                "selector": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "description": "muster's `mcpServerNamespaceSelector`: the other namespaces whose connectors muster serves, as a label selector (matchLabels, matchExpressions). null: none (organizations off); `{}`: every namespace. Keep it equal to muster's, or the two disagree on what is served.",
+                    "additionalProperties": true
+                }
+            }
+        },
+        "networkPolicy": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "allowEgressHTTPS": {
+                    "type": "boolean",
+                    "description": "Egress to the Kubernetes API, the OpenID Provider's JWKS, muster's broker and GitHub (TCP 443 and 6443)."
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "gatewayPeers": {
+                    "type": "array",
+                    "description": "Peers admitted to the REST port: the gateway in front of the HTTPRoute.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "ipBlock": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "namespaceSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "podSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                },
+                "musterPeers": {
+                    "type": "array",
+                    "description": "Peers admitted to the MCP port: muster's pods.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "ipBlock": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "namespaceSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            },
+                            "podSelector": {
+                                "type": "object",
+                                "additionalProperties": true
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "oauth": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Require the person's ID token on both listeners and act as the person at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only."
+                },
+                "idp": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "audiences": {
+                            "type": "array",
+                            "description": "Audiences of the ID tokens accepted besides `muster.mcpServer.auth.requiredAudiences`; empty is `global.identity.clientId`, the portal's client.",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "caSecret": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "key": {
+                                    "type": "string"
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "description": "Secret with the CA bundle of a provider with a private certificate."
+                                }
+                            }
+                        },
+                        "issuer": {
+                            "type": "string",
+                            "description": "Issuer of the OpenID Provider people sign in with (Dex); empty is `global.identity.issuerUrl`."
+                        }
+                    }
+                },
+                "issuer": {
+                    "type": "string",
+                    "description": "Public base URL of this server (`OAUTH_ISSUER`); empty derives `https://<fullname>.<global.domain>`."
+                }
+            }
+        },
+        "podSecurityContext": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "runAsNonRoot": {
+                    "type": "boolean"
+                },
+                "seccompProfile": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "type": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "provider": {
             "type": "string"
+        },
+        "rbac": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "create": {
+                    "type": "boolean",
+                    "description": "The ServiceAccount's ClusterRole: read namespaces and Flux Kustomizations and GitRepositories. Nothing else: no connector, no Secret."
+                }
+            }
         },
         "registry": {
             "type": "object",
@@ -82,6 +414,116 @@
             "properties": {
                 "domain": {
                     "type": "string"
+                }
+            }
+        },
+        "replicaCount": {
+            "type": "integer"
+        },
+        "resources": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "limits": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "cpu": {
+                            "type": "string"
+                        },
+                        "memory": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "requests": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "cpu": {
+                            "type": "string"
+                        },
+                        "memory": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "securityContext": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "allowPrivilegeEscalation": {
+                    "type": "boolean"
+                },
+                "capabilities": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "drop": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                },
+                "readOnlyRootFilesystem": {
+                    "type": "boolean"
+                },
+                "runAsGroup": {
+                    "type": "integer"
+                },
+                "runAsNonRoot": {
+                    "type": "boolean"
+                },
+                "runAsUser": {
+                    "type": "integer"
+                },
+                "seccompProfile": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "type": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "service": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "type": {
+                    "type": "string",
+                    "enum": [
+                        "ClusterIP",
+                        "NodePort",
+                        "LoadBalancer"
+                    ]
+                },
+                "mcpPort": {
+                    "type": "integer",
+                    "description": "Port of the MCP endpoint, a listener of its own that the network policy opens to muster alone."
+                },
+                "port": {
+                    "type": "integer",
+                    "description": "Port of the REST API (the portal, through the gateway) and the health endpoints."
+                }
+            }
+        },
+        "serviceAccount": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "create": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Name; empty is the release's full name."
                 }
             }
         },

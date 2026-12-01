@@ -1,0 +1,261 @@
+// Package connector is what connector-manager knows of a connector: a muster
+// MCPServer, named by muster's own API group. It holds the manager's own
+// rules only (no credential in a plain header value, header values hidden on
+// reads, the fields other tools own). Every rule of the MCPServer itself is
+// the API server's: the spec goes to it as sent, with strict field validation,
+// and a server-side dry run checks it. The spec is kept as the object holds
+// it, so a field the CRD has and muster's Go types of this release do not is
+// neither dropped nor refused.
+package connector
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/giantswarm/connector-manager/internal/apperr"
+)
+
+// GVR is muster's MCPServer resource.
+var GVR = musterv1alpha1.GroupVersion.WithResource("mcpservers")
+
+// GVK is muster's MCPServer kind.
+var GVK = musterv1alpha1.GroupVersion.WithKind(Kind)
+
+// Kind is the MCPServer kind.
+const Kind = "MCPServer"
+
+// Hidden is the value get and list show for every header. An update that
+// sends it back for a header keeps the header's stored value.
+const Hidden = "(hidden)"
+
+// ManagedByLabel marks a connector connector-manager created.
+const ManagedByLabel = "app.kubernetes.io/managed-by"
+
+// ManagedBy is ManagedByLabel's value.
+const ManagedBy = "connector-manager"
+
+// Spec is an MCPServer spec as JSON holds it (muster's MCPServerSpec and
+// whatever fields the installed CRD adds).
+type Spec = map[string]any
+
+// Connector is a connector as get and list answer it: its configuration
+// with header values hidden, muster's status, and the Flux object that
+// applies it from git, if any.
+type Connector struct {
+	Name      string         `json:"name"`
+	Namespace string         `json:"namespace"`
+	Spec      Spec           `json:"spec"`
+	Status    map[string]any `json:"status,omitempty"`
+	// ManagedInGit names the Flux Kustomization that applies the connector
+	// from git: a live edit is refused, mode commit changes it there.
+	ManagedInGit string `json:"managedInGit,omitempty"`
+}
+
+// DecodeSpec reads a spec from JSON: an object, whose fields the API server
+// checks.
+func DecodeSpec(raw []byte) (Spec, error) {
+	var spec Spec
+	if err := json.Unmarshal(raw, &spec); err != nil || spec == nil {
+		return nil, fmt.Errorf("%w: spec must be a JSON object (a muster MCPServer spec)", apperr.ErrInvalid)
+	}
+	return spec, nil
+}
+
+// FromObject is the connector an MCPServer object holds, header values
+// hidden.
+func FromObject(obj *unstructured.Unstructured) *Connector {
+	c := &Connector{Name: obj.GetName(), Namespace: obj.GetNamespace(), Spec: Spec{}}
+	if spec, _, _ := unstructured.NestedMap(obj.Object, "spec"); spec != nil {
+		c.Spec = spec
+	}
+	if headers, ok := c.Spec["headers"].(map[string]any); ok {
+		for k := range headers {
+			headers[k] = Hidden
+		}
+	}
+	if status, _, _ := unstructured.NestedMap(obj.Object, "status"); len(status) > 0 {
+		c.Status = status
+	}
+	return c
+}
+
+// Headers are a spec's plain headers; a value that is no string is left to
+// the API server to refuse.
+func Headers(spec Spec) map[string]string {
+	raw, _ := spec["headers"].(map[string]any)
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+// credentialHeaders are header names whose value is a credential whatever
+// it holds.
+var credentialHeaders = []string{"authorization", "proxy-authorization", "cookie", "set-cookie"}
+
+// credentialWords mark a header name whose value is a credential.
+var credentialWords = []string{"token", "secret", "key", "password", "passwd", "auth", "credential", "session", "signature", "cookie"}
+
+// credentialSchemes start a header value that is a credential.
+var credentialSchemes = []string{"bearer ", "basic ", "token ", "digest ", "negotiate "}
+
+// RefusePlainCredentials refuses a header whose plain value is a credential:
+// a header named like one, or a value with an authentication scheme. Such a
+// value belongs in a Secret the connector names in headersFrom. The headers
+// in skip are not checked: stored values an update keeps.
+func RefusePlainCredentials(headers map[string]string, skip []string) error {
+	for _, name := range slices.Sorted(maps.Keys(headers)) {
+		if slices.Contains(skip, name) {
+			continue
+		}
+		lower := strings.ToLower(name)
+		value := strings.ToLower(strings.TrimSpace(headers[name]))
+		credential := slices.Contains(credentialHeaders, lower)
+		for _, word := range credentialWords {
+			credential = credential || strings.Contains(lower, word)
+		}
+		for _, scheme := range credentialSchemes {
+			credential = credential || strings.HasPrefix(value, scheme)
+		}
+		if credential {
+			return fmt.Errorf("%w: header %s looks like a credential, and connector-manager writes no credential in a plain header value: put the value in a Secret and name it in spec.headersFrom (a platform engineer adds the Secret in git)", apperr.ErrInvalid, name)
+		}
+	}
+	return nil
+}
+
+// Object is a new MCPServer of spec.
+func Object(namespace, name string, spec Spec) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{Object: map[string]any{"spec": runtime.DeepCopyJSONValue(map[string]any(spec))}}
+	obj.SetGroupVersionKind(GVK)
+	obj.SetNamespace(namespace)
+	obj.SetName(name)
+	obj.SetLabels(map[string]string{ManagedByLabel: ManagedBy})
+	return obj
+}
+
+// The fields of the stored spec that create_connector and update_connector
+// do not write: approval is the approval tools' (set_connector_approval, to
+// come), suspended and restartRequestedAt are suspend_connector's and
+// restart_connector's.
+var ownedElsewhere = map[string]string{
+	"approval":           "the approval settings are not written by create_connector or update_connector",
+	"suspended":          "suspend or resume the connector with suspend_connector",
+	"restartRequestedAt": "restart the connector with restart_connector",
+}
+
+// RefuseOwnedOnCreate refuses on a new connector the approval settings and a
+// restart request; it may be created suspended.
+func RefuseOwnedOnCreate(spec Spec) error {
+	for _, field := range []string{"approval", "restartRequestedAt"} {
+		if _, ok := spec[field]; ok {
+			return fmt.Errorf("%w: spec.%s: %s", apperr.ErrInvalid, field, ownedElsewhere[field])
+		}
+	}
+	return nil
+}
+
+// Replace is stored with its spec replaced by spec: the fields other tools
+// write keep their stored values (spec may repeat them unchanged, as a get
+// answers them), and a header spec sends back as Hidden keeps its stored
+// value; kept names those headers. Metadata stays as stored.
+func Replace(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Unstructured, kept []string, err error) {
+	content := runtime.DeepCopyJSONValue(normalize(map[string]any(spec))).(map[string]any)
+	old, _, _ := unstructured.NestedMap(stored.Object, "spec")
+	for field, why := range ownedElsewhere {
+		want, sent := content[field]
+		have, stays := old[field]
+		if sent && (!stays || !reflect.DeepEqual(want, normalize(have))) {
+			return nil, nil, fmt.Errorf("%w: spec.%s: %s; send it unchanged or leave it out", apperr.ErrInvalid, field, why)
+		}
+		delete(content, field)
+		if stays {
+			content[field] = have
+		}
+	}
+	if headers, ok := content["headers"].(map[string]any); ok {
+		oldHeaders, _, _ := unstructured.NestedStringMap(old, "headers")
+		for name, value := range headers {
+			if value != Hidden {
+				continue
+			}
+			value, ok := oldHeaders[name]
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: header %s is sent as %s, but the connector stores no such header: give its value", apperr.ErrInvalid, name, Hidden)
+			}
+			headers[name] = value
+			kept = append(kept, name)
+		}
+	}
+	out = stored.DeepCopy()
+	out.Object["spec"] = content
+	return out, kept, nil
+}
+
+// normalize round-trips v through JSON, so a value read from the API and one
+// decoded from a request compare alike.
+func normalize(v any) any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var out any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+// WithHeadersHidden is obj with every plain header value hidden, as get
+// shows it.
+func WithHeadersHidden(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	out := obj.DeepCopy()
+	if headers, ok, _ := unstructured.NestedMap(out.Object, "spec", "headers"); ok {
+		for k := range headers {
+			headers[k] = Hidden
+		}
+		_ = unstructured.SetNestedMap(out.Object, headers, "spec", "headers")
+	}
+	return out
+}
+
+// ForGit is obj as a file in git holds it: kind, identity, the labels and
+// annotations a person set, and the spec. The status, the server-set
+// metadata and the labels Flux sets are left out.
+func ForGit(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	out := &unstructured.Unstructured{Object: map[string]any{}}
+	out.SetGroupVersionKind(GVK)
+	out.SetNamespace(obj.GetNamespace())
+	out.SetName(obj.GetName())
+	labels := map[string]string{}
+	for k, v := range obj.GetLabels() {
+		if !strings.HasSuffix(strings.SplitN(k, "/", 2)[0], "toolkit.fluxcd.io") {
+			labels[k] = v
+		}
+	}
+	if len(labels) > 0 {
+		out.SetLabels(labels)
+	}
+	annotations := map[string]string{}
+	for k, v := range obj.GetAnnotations() {
+		if k != "kubectl.kubernetes.io/last-applied-configuration" {
+			annotations[k] = v
+		}
+	}
+	if len(annotations) > 0 {
+		out.SetAnnotations(annotations)
+	}
+	if spec, ok := obj.Object["spec"]; ok {
+		out.Object["spec"] = runtime.DeepCopyJSONValue(spec)
+	}
+	return out
+}
