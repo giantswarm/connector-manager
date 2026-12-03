@@ -61,9 +61,13 @@ Every write takes `dryRun` and `mode`.
   `<kustomization path>/connector-manager/<namespace>.<name>.yaml`. gitops-commit takes that path
   for a secret file when its name holds `secret` or `credential`, or when a `path_regex` of the
   repository's `.sops.yaml` matches it, and only v1 Secrets go in a secret file: such a write, and
-  its dry run, are refused with `invalid_request` before anything is written. The way out is
-  another connector or namespace name, a `.sops.yaml` rule that does not match the path, or mode
-  apply.
+  its dry run, are refused with `invalid_request` before anything is written. For a new connector,
+  or one that no Kustomization applies, the way out is another connector or namespace name, a
+  `.sops.yaml` rule that does not match the path, or mode apply. A connector that a Kustomization
+  applies keeps its name, and mode apply refuses it: the way out is a delete in mode commit (a
+  delete is not refused), then a create under a name and namespace whose path is no secret file; a
+  change of the `.sops.yaml` rule where the rule, not the name, makes the path a secret file; or an
+  edit of its file in git by hand.
 
 ## Listeners
 
