@@ -334,11 +334,33 @@ func TestEnvtestConnectors(t *testing.T) {
 			require.True(t, isErr, text)
 			assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
 			assert.Contains(t, text, "platform/connector-manager/agent-platform.vault-secrets.yaml")
+			assert.Contains(t, text, "or use mode apply", "a new connector may be written live")
 			answers = append(answers, text)
 		}
 		assert.Equal(t, answers[0], answers[1], "the dry run answers the same refusal")
 		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
 		h.assertAbsent(platformNS, "vault-secrets")
+	})
+
+	t.Run("a connector managed in git at a secret file's path is refused in mode commit with a way out that works for it, and a delete in mode commit removes it", func(t *testing.T) {
+		file := "platform/connector-manager/agent-platform.git-secrets.yaml"
+		before := len(h.remote.PullRequests())
+		text, isErr := h.tool("editor", ToolUpdateConnector, map[string]any{"name": "git-secrets", "spec": plainSpec(), "mode": service.ModeCommit})
+		require.True(t, isErr, text)
+		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
+		assert.Contains(t, text, file)
+		assert.Contains(t, text, "delete it in mode commit")
+		assert.NotContains(t, text, "mode apply", "mode apply refuses a connector Flux applies")
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+
+		text, isErr = h.tool("editor", ToolDeleteConnector, map[string]any{"name": "git-secrets", "mode": service.ModeCommit})
+		require.False(t, isErr, text)
+		var res service.Result
+		require.NoError(t, json.Unmarshal([]byte(text), &res))
+		require.NotNil(t, res.Commit)
+		assert.NotEmpty(t, res.Commit.PullRequest)
+		assert.Contains(t, res.Commit.Files, gitops.File{Path: file, Action: "remove"})
+		assert.Empty(t, h.prFile(gitopsRepo, file), "the pull request removes the file")
 	})
 
 	t.Run("fields muster's Go types lack stay through an update, and an unknown field is refused", func(t *testing.T) {
@@ -454,8 +476,11 @@ func newHarness(t *testing.T) *harness {
 
 	h.remote.AddBranch(gitopsRepo, "main", map[string][]byte{
 		"platform/kustomization.yaml":                                []byte("resources:\n  - connector-manager\n"),
-		"platform/connector-manager/kustomization.yaml":              []byte("resources:\n  - agent-platform.git-managed.yaml\n"),
+		"platform/connector-manager/kustomization.yaml":              []byte("resources:\n  - agent-platform.git-managed.yaml\n  - agent-platform.git-secrets.yaml\n"),
 		"platform/connector-manager/agent-platform.git-managed.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
+		// A secret file's path by its name, written before gitops-commit
+		// refused anything but Secrets there.
+		"platform/connector-manager/agent-platform.git-secrets.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
 	})
 	h.remote.AddBranch(forgedRepo, "main", map[string][]byte{"forged/kustomization.yaml": []byte("resources: []\n")})
 	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return gitops.FakeRemote{Fake: h.remote}, nil }, "github-app",
@@ -547,6 +572,7 @@ func (h *harness) seedCluster() {
 		"status": map[string]any{"inventory": map[string]any{"entries": []any{
 			map[string]any{"id": "_" + platformNS + "__Namespace", "v": "v1"},
 			map[string]any{"id": platformNS + "_git-managed_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
+			map[string]any{"id": platformNS + "_git-secrets_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 		}}},
 	})
 	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
@@ -577,6 +603,10 @@ func (h *harness) seedCluster() {
 	}
 	h.apply(connector.GVR, platformNS, map[string]any{
 		"metadata": map[string]any{"name": "git-managed", "labels": flux("flux")},
+		"spec":     map[string]any{"type": "streamable-http", "url": "https://git.example.com/mcp"},
+	})
+	h.apply(connector.GVR, platformNS, map[string]any{
+		"metadata": map[string]any{"name": "git-secrets", "labels": flux("flux")},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://git.example.com/mcp"},
 	})
 	h.apply(connector.GVR, platformNS, map[string]any{

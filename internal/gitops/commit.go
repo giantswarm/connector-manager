@@ -182,6 +182,14 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	case errors.Is(err, layout.ErrNotSecret):
 		// gitops-commit takes the connector's file for a secret file, where
 		// only v1 Secrets may go.
+		if req.Owner != nil {
+			// Mode apply refuses a connector Flux applies, and it keeps its
+			// name: the way out is a delete in mode commit (layout.Build
+			// checks only the written files), then a create at a path that
+			// is no secret file, or an edit of the file in git.
+			return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens. %s applies the connector from git, so it keeps its name: delete it in mode commit (a delete is not refused), then create it again under a name and namespace without those words, at a path that no .sops.yaml rule matches; or edit %s in %s by hand`,
+				apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository, req.Owner, file, loc.Repository)
+		}
 		return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens: choose a connector or namespace name without those words, change the .sops.yaml rule so that it does not match the path, or use mode apply`,
 			apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository)
 	case err != nil:
