@@ -3,7 +3,7 @@ module github.com/giantswarm/connector-manager
 go 1.27.0
 
 require (
-	github.com/giantswarm/gitops-commit v0.11.10
+	github.com/giantswarm/gitops-commit v0.13.0
 	github.com/giantswarm/mcp-oauth v1.24.0
 	github.com/giantswarm/mcp-toolkit v0.15.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
