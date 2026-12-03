@@ -10,7 +10,6 @@ import (
 	"github.com/giantswarm/gitops-commit/commit"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
-	"github.com/giantswarm/gitops-commit/sopsenc"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -180,11 +179,17 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	}
 	plan, err := layout.Build(ctx, remote, dir, write, remove)
 	switch {
-	case errors.Is(err, layout.ErrNotSecret) && req.Owner != nil:
-		return nil, ownedSecretFileRefusal(req, file, loc)
 	case errors.Is(err, layout.ErrNotSecret):
 		// gitops-commit takes the connector's file for a secret file, where
 		// only v1 Secrets may go.
+		if req.Owner != nil {
+			// Mode apply refuses a connector Flux applies, and it keeps its
+			// name: the way out is a delete in mode commit (layout.Build
+			// checks only the written files), then a create at a path that
+			// is no secret file, or an edit of the file in git.
+			return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens. %s applies the connector from git, so it keeps its name: delete it in mode commit (a delete is not refused), then create it again under a name and namespace without those words, at a path that no .sops.yaml rule matches; or edit %s in %s by hand`,
+				apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository, req.Owner, file, loc.Repository)
+		}
 		return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens: choose a connector or namespace name without those words, change the .sops.yaml rule so that it does not match the path, or use mode apply`,
 			apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository)
 	case err != nil:
@@ -228,25 +233,6 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		}
 	}
 	return res, nil
-}
-
-// ownedSecretFileRefusal refuses a write of a connector that req.Owner
-// applies from git, at a path gitops-commit takes for a secret file. Mode
-// apply refuses such a connector and it keeps its name, so the ways out are
-// those that work for it: a delete in mode commit (layout.Build checks only
-// the written files), then a create under another name; a change of the
-// .sops.yaml rule, only where the name does not make the path a secret file
-// already (the name wins over the rules); or an edit of the file in git.
-func ownedSecretFileRefusal(req Request, file string, loc location) error {
-	obj := req.object()
-	cause, ways := `a path_regex of the repository's .sops.yaml matches it`,
-		`change that rule so that it does not match the path; delete the connector in mode commit (a delete is not refused), then create it again under a name and namespace whose path is no secret file`
-	if sopsenc.IsSecretFile(file) {
-		cause, ways = `its name holds "secret" or "credential" (from the connector's name or its namespace)`,
-			`delete it in mode commit (a delete is not refused), then create it again under a name and namespace without those words`
-	}
-	return fmt.Errorf("%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: %s. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens. %s applies the connector from git, so it keeps its name: %s; or edit %s in %s by hand",
-		apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository, cause, req.Owner, ways, file, loc.Repository)
 }
 
 // inDirectory refuses a change of a connector Flux applies from a file

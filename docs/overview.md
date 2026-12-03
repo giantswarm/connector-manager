@@ -65,9 +65,8 @@ Every write takes `dryRun` and `mode`.
   or one that no Kustomization applies, the way out is another connector or namespace name, a
   `.sops.yaml` rule that does not match the path, or mode apply. A connector that a Kustomization
   applies keeps its name, and mode apply refuses it: the way out is a delete in mode commit (a
-  delete is not refused), then a create under a name and namespace whose path is no secret file; a
-  change of the `.sops.yaml` rule where the rule, not the name, makes the path a secret file; or an
-  edit of its file in git by hand.
+  delete is not refused), then a create under a name and namespace whose path is no secret file, or
+  an edit of its file in git by hand.
 
 ## Listeners
 
