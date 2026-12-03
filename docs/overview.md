@@ -58,7 +58,12 @@ Every write takes `dryRun` and `mode`.
   connector, or, for a new one, its namespace. The target comes from Flux only; the caller cannot
   name a repository. The person's GitHub App user access token comes from muster's token broker by
   RFC 8693 token exchange (`github.tokenExchange` in the chart). The files go under
-  `<kustomization path>/connector-manager/<namespace>.<name>.yaml`.
+  `<kustomization path>/connector-manager/<namespace>.<name>.yaml`. gitops-commit takes that path
+  for a secret file when its name holds `secret` or `credential`, or when a `path_regex` of the
+  repository's `.sops.yaml` matches it, and only v1 Secrets go in a secret file: such a write, and
+  its dry run, are refused with `invalid_request` before anything is written. The way out is
+  another connector or namespace name, a `.sops.yaml` rule that does not match the path, or mode
+  apply.
 
 ## Listeners
 

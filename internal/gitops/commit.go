@@ -178,7 +178,13 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		remove = append(remove, file)
 	}
 	plan, err := layout.Build(ctx, remote, dir, write, remove)
-	if err != nil {
+	switch {
+	case errors.Is(err, layout.ErrNotSecret):
+		// gitops-commit takes the connector's file for a secret file, where
+		// only v1 Secrets may go.
+		return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens: choose a connector or namespace name without those words, change the .sops.yaml rule so that it does not match the path, or use mode apply`,
+			apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository)
+	case err != nil:
 		return nil, c.commitError(err)
 	}
 	branch := fmt.Sprintf("connector-manager/%s-%s-%s", req.Verb, obj.GetNamespace(), obj.GetName())

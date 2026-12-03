@@ -326,6 +326,21 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.Empty(t, h.remote.Files(forgedRepo, "main")["forged/connector-manager/agent-platform.committed.yaml"])
 	})
 
+	t.Run("a connector whose file is a secret file by its name is refused in mode commit, its dry run too, and no pull request opens", func(t *testing.T) {
+		before := len(h.remote.PullRequests())
+		var answers []string
+		for _, dryRun := range []bool{true, false} {
+			text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "vault-secrets", "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": dryRun})
+			require.True(t, isErr, text)
+			assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
+			assert.Contains(t, text, "platform/connector-manager/agent-platform.vault-secrets.yaml")
+			answers = append(answers, text)
+		}
+		assert.Equal(t, answers[0], answers[1], "the dry run answers the same refusal")
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+		h.assertAbsent(platformNS, "vault-secrets")
+	})
+
 	t.Run("fields muster's Go types lack stay through an update, and an unknown field is refused", func(t *testing.T) {
 		spec := plainSpec()
 		spec["requestMeta"] = map[string]any{"example.com/route": "west"}
