@@ -80,9 +80,13 @@ Kustomization lists the connector, or its namespace, in its inventory and applie
 - Labels of a Kustomization that has recorded no inventory yet cannot be confirmed, and Flux may
   still apply the connector: mode apply refuses it with `gitops_owned`, mode commit with `conflict`,
   until Flux applied that Kustomization. `get` and `list` name no Kustomization for it.
-- A connector, or a new connector's namespace, that a Kustomization applies from a source that is
-  not git (an OCIRepository, a Bucket) is refused in both modes, naming that source: change it
-  there.
+- A connector that a Kustomization applies from a source that is not git (an OCIRepository, a
+  Bucket) is refused in both modes, naming that source: change it there. A new connector in a
+  namespace that such a Kustomization applies is refused in mode commit, naming that source; mode
+  apply writes it.
+- A connector that a Kustomization lists from a GitRepository that gives no commit target (it
+  follows no branch, it is not on GitHub, or it is gone) is refused in both modes, naming the cause:
+  mode commit has no file to change, and Flux would revert a live change.
 
 ## Listeners
 

@@ -381,6 +381,19 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
 	})
 
+	t.Run("a connector whose Kustomization's GitRepository follows no branch is refused in both modes, naming the cause", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "tagged"})
+		require.True(t, isErr, text)
+		assert.True(t, strings.HasPrefix(text, "gitops_owned: connector agent-platform/tagged is managed in git, applied by Kustomization flux-system/tagged, whose source gives no commit target"), text)
+		assert.Contains(t, text, "git repository follows no branch: gitrepository flux-system/tagged-gitops")
+		assert.NotContains(t, text, "use mode commit", "mode commit refuses it too")
+		assert.NotEqual(t, true, h.get(platformNS, "tagged").Object["spec"].(map[string]any)["suspended"], "nothing was written")
+
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "tagged", "mode": service.ModeCommit, "dryRun": true})
+		require.True(t, isErr, text)
+		assert.Equal(t, "invalid_request: no commit target: git repository follows no branch: gitrepository flux-system/tagged-gitops", text)
+	})
+
 	t.Run("a connector that its Kustomization would move to another namespace is refused in mode commit", func(t *testing.T) {
 		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "moved", "mode": service.ModeCommit, "dryRun": true})
 		require.True(t, isErr, text)
@@ -700,10 +713,11 @@ func (h *harness) seedCluster() {
 		"spec":     map[string]any{"url": "https://github.com/giantswarm/forged-gitops", "ref": map[string]any{"branch": "main"}},
 	})
 	// The resolver's other answers, each Kustomization from lab-gitops but
-	// oci: apps lists a connector of agent-platform from its own directory;
-	// pending has recorded no inventory yet; oci builds from an
-	// OCIRepository; moving moves what it applies to another namespace;
-	// remote applies to another cluster.
+	// oci and tagged: apps lists a connector of agent-platform from its own
+	// directory; pending has recorded no inventory yet; oci builds from an
+	// OCIRepository; tagged builds from a GitRepository that follows a tag;
+	// moving moves what it applies to another namespace; remote applies to
+	// another cluster.
 	inventory := func(ids ...string) map[string]any {
 		entries := []any{}
 		for _, id := range ids {
@@ -727,6 +741,11 @@ func (h *harness) seedCluster() {
 			"status":   inventory(connectorID("from-oci"), namespaceID("org-oci")),
 		},
 		{
+			"metadata": map[string]any{"name": "tagged"},
+			"spec":     map[string]any{"path": "./tagged", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "tagged-gitops"}},
+			"status":   inventory(connectorID("tagged")),
+		},
+		{
 			"metadata": map[string]any{"name": "moving"},
 			"spec":     fromGit("./moving", map[string]any{"targetNamespace": "moved-to"}),
 			"status":   inventory(connectorID("moved"), namespaceID("org-moving")),
@@ -739,6 +758,10 @@ func (h *harness) seedCluster() {
 	} {
 		h.apply(kustomizationGVR, "flux-system", ks)
 	}
+	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
+		"metadata": map[string]any{"name": "tagged-gitops"},
+		"spec":     map[string]any{"url": "https://github.com/giantswarm/tagged-gitops", "ref": map[string]any{"tag": "v1.0.0"}},
+	})
 
 	h.apply(connector.GVR, platformNS, map[string]any{
 		"metadata": map[string]any{"name": "existing"},
@@ -767,7 +790,7 @@ func (h *harness) seedCluster() {
 	// answers; unlisted carries flux's labels, which flux does not list, and
 	// orphan those of a Kustomization that is gone.
 	for name, kustomization := range map[string]string{
-		"elsewhere": "apps", "pending": "pending", "from-oci": "oci", "moved": "moving", "remote-listed": "remote", "unlisted": "flux", "orphan": "removed",
+		"elsewhere": "apps", "pending": "pending", "from-oci": "oci", "tagged": "tagged", "moved": "moving", "remote-listed": "remote", "unlisted": "flux", "orphan": "removed",
 	} {
 		h.apply(connector.GVR, platformNS, map[string]any{
 			"metadata": map[string]any{"name": name, "labels": flux(kustomization)},

@@ -145,6 +145,11 @@ func LiveRefusal(ctx context.Context, dyn dynamic.Interface, a Applied, namespac
 	if source, ok := nonGitSource(ctx, dyn, describeConnector(namespace, name), owner, a.noTarget); ok {
 		return fmt.Errorf("%w: %s: a live write would be undone on the next reconciliation. Change it in that source", apperr.ErrGitOpsOwned, source)
 	}
+	if a.noTarget != nil {
+		// Mode commit refuses it too (sourceRefusal), so the answer does not
+		// point at it.
+		return fmt.Errorf("%w: connector %s/%s is managed in git, applied by %s, whose source gives no commit target (%v): a live change would be reverted by Flux, and mode commit has no file to change; change it where Flux applies it from", apperr.ErrGitOpsOwned, namespace, name, owner, a.noTarget)
+	}
 	return fmt.Errorf("%w: connector %s/%s is managed in git, applied by %s: a live change would be reverted by Flux; use mode commit to change it in its repository", apperr.ErrGitOpsOwned, namespace, name, owner)
 }
 
