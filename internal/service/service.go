@@ -206,14 +206,15 @@ func (s *Service) Get(ctx context.Context, namespace, name string) (*connector.C
 	return s.view(ctx, obj)
 }
 
-// view is a stored connector as get and list answer it.
+// view is a stored connector as get and list answer it. Labels a
+// Kustomization cannot confirm yet name no Kustomization that applies it.
 func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*connector.Connector, error) {
 	c := connector.FromObject(obj)
-	owner, err := gitops.Applying(ctx, s.clients.Own().Dynamic, obj)
+	applied, err := gitops.Applying(ctx, s.clients.Own().Dynamic, obj)
 	if err != nil {
 		return nil, err
 	}
-	if owner != nil {
+	if owner := applied.Owner; owner != nil && owner.Unconfirmed == "" {
 		c.ManagedInGit = owner.String()
 	}
 	return c, nil
@@ -330,15 +331,16 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	if err != nil {
 		return nil, err
 	}
-	owner, err := gitops.Applying(ctx, s.clients.Own().Dynamic, stored)
+	own := s.clients.Own().Dynamic
+	applied, err := gitops.Applying(ctx, own, stored)
 	if err != nil {
 		return nil, err
 	}
-	if w.Mode == ModeApply && owner != nil {
-		return nil, gitops.LiveRefusal(owner, w.Namespace, w.Name)
+	if w.Mode == ModeApply && applied.Owner != nil {
+		return nil, gitops.LiveRefusal(ctx, own, applied, w.Namespace, w.Name)
 	}
 	resource := caller.Dynamic.Resource(connector.GVR).Namespace(w.Namespace)
-	request := gitops.Request{Namespace: w.Namespace, Owner: owner, Verb: verb, Tool: tool,
+	request := gitops.Request{Namespace: w.Namespace, Applied: applied, Verb: verb, Tool: tool,
 		Summary: fmt.Sprintf("%s connector %s/%s", title, w.Namespace, w.Name)}
 	if change == nil {
 		uid := stored.GetUID()

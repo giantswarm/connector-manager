@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -327,6 +328,101 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.Empty(t, h.remote.Files(forgedRepo, "main")["forged/connector-manager/agent-platform.committed.yaml"])
 	})
 
+	t.Run("an edit of a connector that another Kustomization lists goes to that Kustomization's directory, not its namespace's", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "elsewhere"})
+		require.True(t, isErr, text)
+		assert.True(t, strings.HasPrefix(text, "gitops_owned: "), text)
+
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "elsewhere", "mode": service.ModeCommit, "dryRun": true})
+		require.False(t, isErr, text)
+		var res service.Result
+		require.NoError(t, json.Unmarshal([]byte(text), &res))
+		require.NotNil(t, res.Commit)
+		assert.Equal(t, gitopsRepo.String(), res.Commit.Repository)
+		assert.Equal(t, "apps/connector-manager", res.Commit.Directory)
+		assert.Equal(t, "flux-system/apps", res.Commit.Kustomization)
+	})
+
+	t.Run("labels that their Kustomization cannot confirm yet refuse a live edit and a commit, and a view names no Kustomization", func(t *testing.T) {
+		const unconfirmed = "Kustomization flux-system/pending, named by the labels of MCPServer agent-platform/pending, has recorded no inventory"
+		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "pending"})
+		require.True(t, isErr, text)
+		assert.True(t, strings.HasPrefix(text, "gitops_owned: "+unconfirmed), text)
+		assert.Contains(t, text, "call again once Flux applied Kustomization flux-system/pending")
+		assert.NotContains(t, text, "mode commit", "mode commit refuses it too")
+		assert.NotEqual(t, true, h.get(platformNS, "pending").Object["spec"].(map[string]any)["suspended"], "nothing was written")
+
+		before := len(h.remote.PullRequests())
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "pending", "mode": service.ModeCommit})
+		require.True(t, isErr, text)
+		assert.True(t, strings.HasPrefix(text, "conflict: "+unconfirmed), text)
+		assert.Contains(t, text, "call again once Flux applied Kustomization flux-system/pending")
+		assert.NotContains(t, text, "mode apply", "mode apply refuses it too")
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+
+		assert.Empty(t, h.managedInGit("pending"))
+	})
+
+	t.Run("a connector or a namespace that a Kustomization applies from a source that is not git is refused in both modes, naming that source", func(t *testing.T) {
+		const applied = "MCPServer agent-platform/from-oci is applied by the Flux Kustomization flux-system/oci from the OCIRepository flux-system/apps, which is not a git source"
+		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "from-oci"})
+		require.True(t, isErr, text)
+		assert.Equal(t, "gitops_owned: "+applied+": a live write would be undone on the next reconciliation. Change it in that source", text)
+		assert.NotEqual(t, true, h.get(platformNS, "from-oci").Object["spec"].(map[string]any)["suspended"], "nothing was written")
+
+		before := len(h.remote.PullRequests())
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "from-oci", "mode": service.ModeCommit})
+		require.True(t, isErr, text)
+		assert.Equal(t, "invalid_request: "+applied+": Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", text)
+
+		text, isErr = h.tool("cluster-editor", ToolCreateConnector, map[string]any{"name": "new", "namespace": "org-oci", "spec": plainSpec(), "mode": service.ModeCommit})
+		require.True(t, isErr, text)
+		assert.Equal(t, "invalid_request: Namespace org-oci is applied by the Flux Kustomization flux-system/oci from the OCIRepository flux-system/apps, which is not a git source: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", text)
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+	})
+
+	t.Run("a connector that its Kustomization would move to another namespace is refused in mode commit", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "moved", "mode": service.ModeCommit, "dryRun": true})
+		require.True(t, isErr, text)
+		assert.Equal(t, "invalid_request: Kustomization flux-system/moving sets targetNamespace moved-to, which would move the connector out of agent-platform", text)
+	})
+
+	t.Run("labels of a Kustomization that applies to another cluster, that does not list the connector or that is gone neither block a live edit nor choose the commit target", func(t *testing.T) {
+		for _, name := range []string{"remote-listed", "unlisted", "orphan"} {
+			t.Run(name, func(t *testing.T) {
+				assert.Empty(t, h.managedInGit(name))
+				text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": name, "mode": service.ModeCommit, "dryRun": true})
+				require.False(t, isErr, text)
+				var res service.Result
+				require.NoError(t, json.Unmarshal([]byte(text), &res))
+				require.NotNil(t, res.Commit)
+				assert.Equal(t, "platform/connector-manager", res.Commit.Directory, "the directory of the connector's namespace")
+				assert.Equal(t, "flux-system/flux", res.Commit.Kustomization)
+
+				text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": name})
+				require.False(t, isErr, text)
+				assert.Equal(t, true, h.get(platformNS, name).Object["spec"].(map[string]any)["suspended"], "written live")
+			})
+		}
+	})
+
+	t.Run("a new connector in mode commit is refused where its namespace's Kustomization gives no commit target", func(t *testing.T) {
+		before := len(h.remote.PullRequests())
+		for _, row := range []struct{ namespace, prefix, reason string }{
+			{"org-pending", "invalid_request: namespace org-pending is not applied from git", "Kustomization flux-system/pending, named by the labels of Namespace org-pending, has recorded no inventory"},
+			{"org-moving", "invalid_request: ", "Kustomization flux-system/moving applies namespace org-moving but sets spec.targetNamespace moved-to, which would move the connector out of org-moving"},
+			{"org-remote", "invalid_request: namespace org-remote is not applied from git", "Kustomization flux-system/remote, named by the labels of Namespace org-remote, applies to another cluster (spec.kubeConfig)"},
+		} {
+			t.Run(row.namespace, func(t *testing.T) {
+				text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"name": "new", "namespace": row.namespace, "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": true})
+				require.True(t, isErr, text)
+				assert.True(t, strings.HasPrefix(text, row.prefix), text)
+				assert.Contains(t, text, row.reason)
+			})
+		}
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+	})
+
 	t.Run("a connector whose file is a secret file by its name is refused in mode commit, its dry run too, and no pull request opens", func(t *testing.T) {
 		before := len(h.remote.PullRequests())
 		var answers []string
@@ -482,6 +578,10 @@ func newHarness(t *testing.T) *harness {
 		// A secret file's path by its name, written before gitops-commit
 		// refused anything but Secrets there.
 		"platform/connector-manager/agent-platform.git-secrets.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
+		// The directory of the Kustomization apps.
+		"apps/kustomization.yaml":                              []byte("resources:\n  - connector-manager\n"),
+		"apps/connector-manager/kustomization.yaml":            []byte("resources:\n  - agent-platform.elsewhere.yaml\n"),
+		"apps/connector-manager/agent-platform.elsewhere.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
 	})
 	h.remote.AddBranch(forgedRepo, "main", map[string][]byte{"forged/kustomization.yaml": []byte("resources: []\n")})
 	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: h.remote}, nil }, "github-app",
@@ -514,11 +614,20 @@ func clientsOf(t *testing.T, cfg *rest.Config) *kube.Clients {
 // objects and connectors.
 func (h *harness) seedCluster() {
 	t := h.t
+	// The organization namespaces of the resolver's other answers, each
+	// applied by the Kustomization of its name (seeded below).
+	fluxOrg := func(kustomization string) map[string]string {
+		return map[string]string{orgLabel: kustomization, gitops.LabelKustomizeName: kustomization, gitops.LabelKustomizeNamespace: "flux-system"}
+	}
 	for name, nsLabels := range map[string]map[string]string{
 		platformNS:    {gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"},
 		orgNS:         {orgLabel: "acme"},
 		unservedNS:    nil,
 		"flux-system": nil,
+		"org-pending": fluxOrg("pending"),
+		"org-oci":     fluxOrg("oci"),
+		"org-moving":  fluxOrg("moving"),
+		"org-remote":  fluxOrg("remote"),
 	} {
 		_, err := h.typed.CoreV1().Namespaces().Create(h.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: nsLabels}}, metav1.CreateOptions{})
 		require.NoError(t, err)
@@ -590,6 +699,46 @@ func (h *harness) seedCluster() {
 		"metadata": map[string]any{"name": "forged-gitops"},
 		"spec":     map[string]any{"url": "https://github.com/giantswarm/forged-gitops", "ref": map[string]any{"branch": "main"}},
 	})
+	// The resolver's other answers, each Kustomization from lab-gitops but
+	// oci: apps lists a connector of agent-platform from its own directory;
+	// pending has recorded no inventory yet; oci builds from an
+	// OCIRepository; moving moves what it applies to another namespace;
+	// remote applies to another cluster.
+	inventory := func(ids ...string) map[string]any {
+		entries := []any{}
+		for _, id := range ids {
+			entries = append(entries, map[string]any{"id": id, "v": "v1"})
+		}
+		return map[string]any{"inventory": map[string]any{"entries": entries}}
+	}
+	connectorID := func(name string) string { return platformNS + "_" + name + "_" + connector.GVR.Group + "_MCPServer" }
+	namespaceID := func(name string) string { return "_" + name + "__Namespace" }
+	fromGit := func(path string, more map[string]any) map[string]any {
+		spec := map[string]any{"path": path, "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "lab-gitops"}}
+		maps.Copy(spec, more)
+		return spec
+	}
+	for _, ks := range []map[string]any{
+		{"metadata": map[string]any{"name": "apps"}, "spec": fromGit("./apps", nil), "status": inventory(connectorID("elsewhere"))},
+		{"metadata": map[string]any{"name": "pending"}, "spec": fromGit("./pending", nil)},
+		{
+			"metadata": map[string]any{"name": "oci"},
+			"spec":     map[string]any{"path": "./", "prune": true, "sourceRef": map[string]any{"kind": "OCIRepository", "name": "apps"}},
+			"status":   inventory(connectorID("from-oci"), namespaceID("org-oci")),
+		},
+		{
+			"metadata": map[string]any{"name": "moving"},
+			"spec":     fromGit("./moving", map[string]any{"targetNamespace": "moved-to"}),
+			"status":   inventory(connectorID("moved"), namespaceID("org-moving")),
+		},
+		{
+			"metadata": map[string]any{"name": "remote"},
+			"spec":     fromGit("./remote", map[string]any{"kubeConfig": map[string]any{"configMapRef": map[string]any{"name": "wc-kubeconfig"}}}),
+			"status":   inventory(connectorID("remote-listed"), namespaceID("org-remote")),
+		},
+	} {
+		h.apply(kustomizationGVR, "flux-system", ks)
+	}
 
 	h.apply(connector.GVR, platformNS, map[string]any{
 		"metadata": map[string]any{"name": "existing"},
@@ -614,6 +763,17 @@ func (h *harness) seedCluster() {
 		"metadata": map[string]any{"name": "forged", "labels": flux("forged")},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://forged.example.com/mcp"},
 	})
+	// Connectors labelled by the Kustomizations of the resolver's other
+	// answers; unlisted carries flux's labels, which flux does not list, and
+	// orphan those of a Kustomization that is gone.
+	for name, kustomization := range map[string]string{
+		"elsewhere": "apps", "pending": "pending", "from-oci": "oci", "moved": "moving", "remote-listed": "remote", "unlisted": "flux", "orphan": "removed",
+	} {
+		h.apply(connector.GVR, platformNS, map[string]any{
+			"metadata": map[string]any{"name": name, "labels": flux(kustomization)},
+			"spec":     map[string]any{"type": "streamable-http", "url": "https://" + name + ".example.com/mcp"},
+		})
+	}
 
 	// The policy muster's chart ships.
 	raw, err := os.ReadFile("testdata/policies/mcpserver-secret-references.yaml")
@@ -718,6 +878,17 @@ func (h *harness) get(ns, name string) *unstructured.Unstructured {
 	obj, err := h.admin.Resource(connector.GVR).Namespace(ns).Get(h.ctx, name, metav1.GetOptions{})
 	require.NoError(h.t, err)
 	return obj
+}
+
+// managedInGit is get_connector's managedInGit of a connector in muster's
+// namespace, read by the editor.
+func (h *harness) managedInGit(name string) string {
+	h.t.Helper()
+	text, isErr := h.tool("editor", ToolGetConnector, map[string]any{"name": name})
+	require.False(h.t, isErr, text)
+	var c connector.Connector
+	require.NoError(h.t, json.Unmarshal([]byte(text), &c))
+	return c.ManagedInGit
 }
 
 func (h *harness) assertAbsent(ns, name string) {

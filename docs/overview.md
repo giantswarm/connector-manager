@@ -51,13 +51,14 @@ giantswarm/giantswarm#39602).
 Every write takes `dryRun` and `mode`.
 
 - `apply` writes live. A connector Flux applies from git is refused with `gitops_owned`, pointing at
-  mode commit. A Flux label counts only when the Kustomization it names lists the connector in its
-  inventory: whoever may write a connector may write its labels.
+  mode commit. A connector that a HelmRelease renders is refused too.
 - `commit` runs the same dry run as the person against the live namespace, then opens a pull request
   as the person with gitops-commit, in the repository of the Kustomization that applies the
-  connector, or, for a new one, its namespace. The target comes from Flux only; the caller cannot
-  name a repository. The person's GitHub App user access token comes from muster's token broker by
-  RFC 8693 token exchange (`github.tokenExchange` in the chart). The files go under
+  connector, or, for a new one or one that no Kustomization applies, its namespace. The target comes
+  from Flux only; the caller cannot name a repository. A Kustomization whose `spec.targetNamespace`
+  would move the connector out of its namespace is refused with `invalid_request`. The person's
+  GitHub App user access token comes from muster's token broker by RFC 8693 token exchange
+  (`github.tokenExchange` in the chart). The files go under
   `<kustomization path>/connector-manager/<namespace>.<name>.yaml`. gitops-commit takes that path
   for a secret file when its name holds `secret` or `credential`, or when a `path_regex` of the
   repository's `.sops.yaml` matches it, and only v1 Secrets go in a secret file: such a write, and
@@ -67,6 +68,21 @@ Every write takes `dryRun` and `mode`.
   applies keeps its name, and mode apply refuses it: the way out is a delete in mode commit (a
   delete is not refused), then a create under a name and namespace whose path is no secret file, or
   an edit of its file in git by hand.
+
+Both modes ask gitops-commit's Flux resolver, with connector-manager's own ServiceAccount, who
+applies a connector and where its file lives. A Kustomization's labels count only when the
+Kustomization lists the connector, or its namespace, in its inventory and applies to this cluster
+(no `spec.kubeConfig`): whoever may write a connector may write its labels. So:
+
+- Labels that the Kustomization does not list, labels of a Kustomization that applies to another
+  cluster, and labels of a Kustomization that is gone apply nothing: mode apply writes the connector
+  live, and mode commit sends it where its namespace comes from.
+- Labels of a Kustomization that has recorded no inventory yet cannot be confirmed, and Flux may
+  still apply the connector: mode apply refuses it with `gitops_owned`, mode commit with `conflict`,
+  until Flux applied that Kustomization. `get` and `list` name no Kustomization for it.
+- A connector, or a new connector's namespace, that a Kustomization applies from a source that is
+  not git (an OCIRepository, a Bucket) is refused in both modes, naming that source: change it
+  there.
 
 ## Listeners
 
