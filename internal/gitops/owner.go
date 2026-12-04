@@ -148,7 +148,7 @@ func LiveRefusal(ctx context.Context, dyn dynamic.Interface, a Applied, namespac
 	if a.noTarget != nil {
 		// Mode commit refuses it too (sourceRefusal), so the answer does not
 		// point at it.
-		return fmt.Errorf("%w: connector %s/%s is managed in git, applied by %s, whose source gives no commit target (%v): a live change would be reverted by Flux, and mode commit has no file to change; change it where Flux applies it from", apperr.ErrGitOpsOwned, namespace, name, owner, a.noTarget)
+		return fmt.Errorf("%w: connector %s/%s is managed in git, applied by %s, whose source gives no commit target (%s): a live change would be reverted by Flux, and mode commit has no file to change; change it where Flux applies it from", apperr.ErrGitOpsOwned, namespace, name, owner, sourceCause(a.noTarget))
 	}
 	return fmt.Errorf("%w: connector %s/%s is managed in git, applied by %s: a live change would be reverted by Flux; use mode commit to change it in its repository", apperr.ErrGitOpsOwned, namespace, name, owner)
 }
@@ -184,7 +184,25 @@ func sourceRefusal(ctx context.Context, dyn dynamic.Interface, what string, owne
 	if source, ok := nonGitSource(ctx, dyn, what, owner, err); ok {
 		return fmt.Errorf("%w: %s: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", apperr.ErrInvalid, source)
 	}
-	return fmt.Errorf("%w: no commit target: %v", apperr.ErrInvalid, err)
+	return fmt.Errorf("%w: no commit target: %s", apperr.ErrInvalid, sourceCause(err))
+}
+
+// sourceCause is err, the resolver's answer that a source gives no commit
+// target (sourceError), as a refusal may show it to the caller and the log.
+// provenance quotes a GitRepository's URL in ErrNotGitHub, and a URL may carry
+// a credential (https://user:token@host/...) that the caller may not read: of
+// that answer only what precedes the URL stays, the GitRepository it names,
+// with the class's text.
+func sourceCause(err error) string {
+	msg := err.Error()
+	if !errors.Is(err, provenance.ErrNotGitHub) {
+		return msg
+	}
+	before, _, found := strings.Cut(msg, provenance.ErrNotGitHub.Error())
+	if !found {
+		return provenance.ErrNotGitHub.Error()
+	}
+	return before + provenance.ErrNotGitHub.Error()
 }
 
 // nonGitSource says where Flux applies what from, where err, the resolver's

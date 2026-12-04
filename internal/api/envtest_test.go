@@ -53,6 +53,10 @@ const (
 	orgLabel   = "agent-platform.giantswarm.io/organization"
 )
 
+// hostedCredential is the credential in the URL of a GitRepository on a host
+// that is not GitHub: no answer and no log line may show it.
+const hostedCredential = "fixture-password"
+
 var (
 	gitopsRepo = forge.Repository{Owner: "giantswarm", Name: "lab-gitops"}
 	forgedRepo = forge.Repository{Owner: "giantswarm", Name: "forged-gitops"}
@@ -392,6 +396,19 @@ func TestEnvtestConnectors(t *testing.T) {
 		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "tagged", "mode": service.ModeCommit, "dryRun": true})
 		require.True(t, isErr, text)
 		assert.Equal(t, "invalid_request: no commit target: git repository follows no branch: gitrepository flux-system/tagged-gitops", text)
+	})
+
+	t.Run("a refusal for a GitRepository that is not on GitHub names it without the credential in its URL, in the answer and the log", func(t *testing.T) {
+		h.logs.Reset()
+		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "hosted"})
+		require.True(t, isErr, text)
+		assert.Equal(t, "gitops_owned: connector agent-platform/hosted is managed in git, applied by Kustomization flux-system/hosted, whose source gives no commit target (gitrepository flux-system/hosted-gitops: not a GitHub repository URL): a live change would be reverted by Flux, and mode commit has no file to change; change it where Flux applies it from", text)
+
+		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "hosted", "mode": service.ModeCommit, "dryRun": true})
+		require.True(t, isErr, text)
+		assert.Equal(t, "invalid_request: no commit target: gitrepository flux-system/hosted-gitops: not a GitHub repository URL", text)
+		assert.Contains(t, h.logs.String(), "hosted-gitops", "the log has both refusals")
+		assert.NotContains(t, h.logs.String(), hostedCredential)
 	})
 
 	t.Run("a connector that its Kustomization would move to another namespace is refused in mode commit", func(t *testing.T) {
@@ -746,6 +763,11 @@ func (h *harness) seedCluster() {
 			"status":   inventory(connectorID("tagged")),
 		},
 		{
+			"metadata": map[string]any{"name": "hosted"},
+			"spec":     map[string]any{"path": "./hosted", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "hosted-gitops"}},
+			"status":   inventory(connectorID("hosted")),
+		},
+		{
 			"metadata": map[string]any{"name": "moving"},
 			"spec":     fromGit("./moving", map[string]any{"targetNamespace": "moved-to"}),
 			"status":   inventory(connectorID("moved"), namespaceID("org-moving")),
@@ -761,6 +783,12 @@ func (h *harness) seedCluster() {
 	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
 		"metadata": map[string]any{"name": "tagged-gitops"},
 		"spec":     map[string]any{"url": "https://github.com/giantswarm/tagged-gitops", "ref": map[string]any{"tag": "v1.0.0"}},
+	})
+	// A repository on a host that is not GitHub, whose URL carries a
+	// credential.
+	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
+		"metadata": map[string]any{"name": "hosted-gitops"},
+		"spec":     map[string]any{"url": "https://oauth2:" + hostedCredential + "@git.example.com/team/config.git", "ref": map[string]any{"branch": "main"}},
 	})
 
 	h.apply(connector.GVR, platformNS, map[string]any{
@@ -790,7 +818,7 @@ func (h *harness) seedCluster() {
 	// answers; unlisted carries flux's labels, which flux does not list, and
 	// orphan those of a Kustomization that is gone.
 	for name, kustomization := range map[string]string{
-		"elsewhere": "apps", "pending": "pending", "from-oci": "oci", "tagged": "tagged", "moved": "moving", "remote-listed": "remote", "unlisted": "flux", "orphan": "removed",
+		"elsewhere": "apps", "pending": "pending", "from-oci": "oci", "tagged": "tagged", "hosted": "hosted", "moved": "moving", "remote-listed": "remote", "unlisted": "flux", "orphan": "removed",
 	} {
 		h.apply(connector.GVR, platformNS, map[string]any{
 			"metadata": map[string]any{"name": name, "labels": flux(kustomization)},
