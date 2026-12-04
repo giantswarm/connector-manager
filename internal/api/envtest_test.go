@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
+	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -52,8 +53,8 @@ const (
 )
 
 var (
-	gitopsRepo = commit.Repository{Owner: "giantswarm", Name: "lab-gitops"}
-	forgedRepo = commit.Repository{Owner: "giantswarm", Name: "forged-gitops"}
+	gitopsRepo = forge.Repository{Owner: "giantswarm", Name: "lab-gitops"}
+	forgedRepo = forge.Repository{Owner: "giantswarm", Name: "forged-gitops"}
 )
 
 // userKey carries the caller's name in a test's context, where production
@@ -88,7 +89,7 @@ type harness struct {
 	typed   kubernetes.Interface
 	mcp     *mcpserver.MCPServer
 	rest    http.Handler
-	remote  *commit.Fake
+	remote  *forgetest.Remote
 	clients envClients
 	logs    *bytes.Buffer
 }
@@ -460,7 +461,7 @@ func newHarness(t *testing.T) *harness {
 	require.NoError(t, err)
 	admin, err := dynamic.NewForConfig(cfg)
 	require.NoError(t, err)
-	h := &harness{t: t, ctx: ctx, admin: admin, typed: typed, remote: commit.NewFake(), logs: &bytes.Buffer{}}
+	h := &harness{t: t, ctx: ctx, admin: admin, typed: typed, remote: forgetest.NewRemote(), logs: &bytes.Buffer{}}
 
 	h.seedCluster()
 	clients := envClients{users: map[string]*kube.Clients{}}
@@ -483,7 +484,7 @@ func newHarness(t *testing.T) *harness {
 		"platform/connector-manager/agent-platform.git-secrets.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
 	})
 	h.remote.AddBranch(forgedRepo, "main", map[string][]byte{"forged/kustomization.yaml": []byte("resources: []\n")})
-	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return gitops.FakeRemote{Fake: h.remote}, nil }, "github-app",
+	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: h.remote}, nil }, "github-app",
 		func(context.Context) (*gitops.GitHubUserAccessToken, error) {
 			return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
 		}, clients.own.Dynamic)
@@ -726,7 +727,7 @@ func (h *harness) assertAbsent(ns, name string) {
 }
 
 // prFile is a file of the head of the newest open pull request in repo.
-func (h *harness) prFile(repo commit.Repository, path string) string {
+func (h *harness) prFile(repo forge.Repository, path string) string {
 	h.t.Helper()
 	prs := h.remote.PullRequests()
 	for i := len(prs) - 1; i >= 0; i-- {
