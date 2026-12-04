@@ -19,8 +19,13 @@ info:
 
     Every write takes `dryRun` and `mode`:
     - `apply` (default) writes live, as you. A connector managed in git (a
-      Flux Kustomization whose inventory lists it) answers `409
-      gitops_owned`, pointing at mode commit.
+      Flux Kustomization that applies to this cluster, with no
+      `spec.kubeConfig`, and whose inventory lists it) answers `409
+      gitops_owned`, pointing at mode commit. Labels of a Kustomization that
+      has recorded no inventory yet also answer `409 gitops_owned`: call
+      again once Flux applied it. A connector that Flux applies from a source
+      that gives no commit target (one that is not git, or a GitRepository
+      that follows no branch) answers `409 gitops_owned`, naming the cause.
     - `commit` runs the same check as you (a server-side dry run), then opens
       a pull request as you in the repository Flux applies the connector, or
       its namespace, from. The target comes from Flux only.

@@ -10,8 +10,8 @@ import (
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target"
 	"github.com/giantswarm/gitops-commit/target/flux"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
@@ -61,8 +61,9 @@ type Committer struct {
 	remote   RemoteFor
 	user     GitHubUser
 	grantApp string
-	// dyn is connector-manager's own client: it reads namespaces,
-	// Kustomizations and GitRepositories, nothing else.
+	// dyn is connector-manager's own client: gitops-commit's Flux resolver
+	// reads namespaces, Kustomizations and GitRepositories with it, nothing
+	// else.
 	dyn dynamic.Interface
 }
 
@@ -101,13 +102,14 @@ type File struct {
 }
 
 // Request is one commit: the connector written or removed, in Namespace,
-// and the Flux object that applies it from git now (nil: none, the change
-// goes where the namespace comes from).
+// and who applies the stored connector from git now (Applying; the zero
+// value for a new one). A connector nothing applies goes where its namespace
+// comes from.
 type Request struct {
 	Namespace string
 	Write     *unstructured.Unstructured
 	Remove    *unstructured.Unstructured
-	Owner     *Owner
+	Applied   Applied
 	// Verb makes the branch (connector-manager/<verb>-<namespace>-<name>)
 	// and the title; Summary opens the body; Tool names the tool in it.
 	Verb, Summary, Tool string
@@ -120,6 +122,9 @@ func (r Request) object() *unstructured.Unstructured {
 	}
 	return r.Remove
 }
+
+// owner is the Flux object that applies the stored connector, nil when none.
+func (r Request) owner() *Owner { return r.Applied.Owner }
 
 // location is where the commit goes.
 type location struct {
@@ -183,13 +188,13 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	case errors.Is(err, layout.ErrNotSecret):
 		// gitops-commit takes the connector's file for a secret file, where
 		// only v1 Secrets may go.
-		if req.Owner != nil {
+		if req.owner() != nil {
 			// Mode apply refuses a connector Flux applies, and it keeps its
 			// name: the way out is a delete in mode commit (layout.Build
 			// checks only the written files), then a create at a path that
 			// is no secret file, or an edit of the file in git.
 			return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens. %s applies the connector from git, so it keeps its name: delete it in mode commit (a delete is not refused), then create it again under a name and namespace without those words, at a path that no .sops.yaml rule matches; or edit %s in %s by hand`,
-				apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository, req.Owner, file, loc.Repository)
+				apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository, req.owner(), file, loc.Repository)
 		}
 		return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens: choose a connector or namespace name without those words, change the .sops.yaml rule so that it does not match the path, or use mode apply`,
 			apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository)
@@ -265,65 +270,72 @@ func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location
 	}
 	obj := req.object()
 	switch {
-	case req.Remove != nil && req.Owner == nil:
+	case req.Remove != nil && req.owner() == nil:
 		return fmt.Errorf("%w: connector %s/%s is not in %s (no %s on %s): it was written live; delete it with mode apply", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), loc.Repository, file, loc.Branch)
-	case req.Owner != nil:
-		return fmt.Errorf("%w: connector %s/%s is applied from git by %s, but not from %s on %s: change it in the file it is written in", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), req.Owner, file, loc.Branch)
+	case req.owner() != nil:
+		return fmt.Errorf("%w: connector %s/%s is applied from git by %s, but not from %s on %s: change it in the file it is written in", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), req.owner(), file, loc.Branch)
 	}
 	return nil
 }
 
-// locate is where the request goes: the Kustomization that applies the
-// connector, else the one that applies its namespace. Either counts only when
-// its inventory lists the object its label is on (Applying).
+// locate is where the request goes, as gitops-commit's Flux resolver answers
+// it: the directory of the Kustomization that lists the stored connector
+// (Applying), else of the one that lists its namespace (ForNamespace). Labels
+// a Kustomization cannot confirm yet, a Kustomization whose targetNamespace
+// would move the connector out of its namespace, and a source that gives no
+// commit target are refused.
 func (c *Committer) locate(ctx context.Context, req Request) (location, error) {
-	owner := req.Owner
-	if owner != nil && owner.Kind == KindHelmRelease {
+	owner := req.owner()
+	switch {
+	case owner == nil:
+		return c.namespaceLocation(ctx, req.Namespace)
+	case owner.Kind == KindHelmRelease:
 		return location{}, fmt.Errorf("%w: the connector is rendered by %s: change the release's values in git", apperr.ErrConflict, owner)
+	case owner.Unconfirmed != "":
+		return location{}, fmt.Errorf("%w: %s: connector-manager cannot confirm the labels, so it finds no file of connector %s/%s to change, and Flux may still apply it; call again once Flux applied %s", apperr.ErrConflict, owner.Unconfirmed, req.Namespace, req.object().GetName(), owner)
+	case req.Applied.noTarget != nil:
+		return location{}, sourceRefusal(ctx, c.dyn, describeConnector(req.Namespace, req.object().GetName()), owner, req.Applied.noTarget)
 	}
-	if owner == nil {
-		ns, err := c.dyn.Resource(NamespaceGVR).Get(ctx, req.Namespace, metav1.GetOptions{})
-		if err != nil {
-			return location{}, fmt.Errorf("%w: read namespace %s for the repository it comes from: %v", apperr.ErrUnavailable, req.Namespace, err)
+	// The resolver holds only ForNamespace to spec.targetNamespace; its
+	// Controller is the Kustomization as it read it.
+	t := req.Applied.target
+	if moved := nested(t.Controller.Object, "spec", "targetNamespace"); moved != "" && moved != req.Namespace {
+		return location{}, fmt.Errorf("%w: %s sets targetNamespace %s, which would move the connector out of %s", apperr.ErrInvalid, owner, moved, req.Namespace)
+	}
+	return targetLocation(t), nil
+}
+
+// namespaceLocation is where a connector of namespace goes that no
+// Kustomization applies: the directory of the Kustomization that lists the
+// Namespace in its inventory and applies to this cluster (ForNamespace). A
+// namespace without one, one whose Kustomization moves objects to another
+// namespace (spec.targetNamespace), and one whose Kustomization's source gives
+// no commit target are refused.
+func (c *Committer) namespaceLocation(ctx context.Context, namespace string) (location, error) {
+	t, err := flux.NewResolver(c.dyn).ForNamespace(ctx, namespace)
+	switch {
+	case err == nil:
+		return targetLocation(t), nil
+	case errors.Is(err, target.ErrNotApplied):
+		return location{}, fmt.Errorf("%w: namespace %s is not applied from git by a Flux Kustomization whose inventory lists it (%s), so commit mode has no repository to commit to: use mode apply", apperr.ErrInvalid, namespace, reason(err))
+	case errors.Is(err, target.ErrTargetNamespace):
+		return location{}, fmt.Errorf("%w: %s, which would move the connector out of %s: use mode apply", apperr.ErrInvalid, reason(err), namespace)
+	case sourceError(err):
+		// The Namespace's labels name the Kustomization the refusal names.
+		var owner *Owner
+		if ns, readErr := c.dyn.Resource(NamespaceGVR).Get(ctx, namespace, metav1.GetOptions{}); readErr == nil {
+			owner = labelled(ns.GetLabels())
 		}
-		if owner, err = Applying(ctx, c.dyn, ns); err != nil {
-			return location{}, err
-		}
-		if owner == nil || owner.Kind != KindKustomization {
-			return location{}, fmt.Errorf("%w: namespace %s is not applied from git by a Flux Kustomization whose inventory lists it, so commit mode has no repository to commit to: use mode apply", apperr.ErrInvalid, req.Namespace)
-		}
+		return location{}, sourceRefusal(ctx, c.dyn, "Namespace "+namespace, owner, err)
 	}
-	ks, err := c.dyn.Resource(KustomizationGVR).Namespace(owner.Namespace).Get(ctx, owner.Name, metav1.GetOptions{})
-	if err != nil {
-		return location{}, fmt.Errorf("%w: read %s: %v", apperr.ErrUnavailable, owner, err)
-	}
-	if target := nested(ks, "spec", "targetNamespace"); target != "" && target != req.Namespace {
-		return location{}, fmt.Errorf("%w: %s sets targetNamespace %s, which would move the connector out of %s", apperr.ErrInvalid, owner, target, req.Namespace)
-	}
-	if nested(ks, "spec", "kubeConfig", "secretRef", "name") != "" {
-		return location{}, fmt.Errorf("%w: %s applies to another cluster (spec.kubeConfig)", apperr.ErrInvalid, owner)
-	}
-	src := flux.SourceRef{Kind: nested(ks, "spec", "sourceRef", "kind"), Name: nested(ks, "spec", "sourceRef", "name"), Namespace: nested(ks, "spec", "sourceRef", "namespace")}
-	objects := flux.Objects{Kustomizations: []flux.Kustomization{{Name: owner.Name, Namespace: owner.Namespace, SourceRef: src, Path: nested(ks, "spec", "path")}}}
-	if src.Kind == flux.KindGitRepository {
-		srcNS := src.Namespace
-		if srcNS == "" {
-			srcNS = owner.Namespace
-		}
-		repo, err := c.dyn.Resource(GitRepositoryGVR).Namespace(srcNS).Get(ctx, src.Name, metav1.GetOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return location{}, fmt.Errorf("%w: read GitRepository %s/%s: %v", apperr.ErrUnavailable, srcNS, src.Name, err)
-		}
-		if err == nil {
-			objects.GitRepositories = []flux.GitRepository{{Name: src.Name, Namespace: srcNS, URL: nested(repo, "spec", "url"), Branch: nested(repo, "spec", "ref", "branch")}}
-		}
-	}
-	loc, err := objects.Resolve(owner.Namespace, owner.Name)
-	if err != nil {
-		return location{}, fmt.Errorf("%w: %s: %v", apperr.ErrInvalid, owner, err)
-	}
-	prune, _, _ := unstructured.NestedBool(ks.Object, "spec", "prune")
-	return location{Location: loc, kustomization: owner.Namespace + "/" + owner.Name, prune: prune}, nil
+	return location{}, fmt.Errorf("%w: find the commit target of namespace %s: %v", apperr.ErrUnavailable, namespace, err)
+}
+
+// targetLocation is the location of t, a target the resolver found: its
+// Controller is the Flux Kustomization that applies the directory.
+func targetLocation(t target.Target) location {
+	k := t.Controller.Object
+	return location{Location: t.Location, kustomization: k.GetNamespace() + "/" + k.GetName(), prune: t.Controller.Prunes}
 }
 
 // body is the pull request's description.

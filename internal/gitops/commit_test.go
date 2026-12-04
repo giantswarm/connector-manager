@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/gitops"
@@ -67,6 +68,39 @@ func TestCommitKeepsAParentThatListsTheDirectoryUnderBases(t *testing.T) {
 
 	t.Run("kustomize builds the pull request's head with each connector once", func(t *testing.T) {
 		assert.Equal(t, []string{"docs", "existing"}, kustomizeBuild(t, head, "platform"))
+	})
+}
+
+// TestCommitListsTheDirectoryInAParentKustomizationYml: Kustomize reads a
+// parent kustomization.yml as it reads a kustomization.yaml, so a create
+// lists connector-manager's directory in it and writes no second
+// kustomization file next to it (giantswarm/connector-manager#2, item 3).
+func TestCommitListsTheDirectoryInAParentKustomizationYml(t *testing.T) {
+	const parentYml = "platform/kustomization.yml"
+	remote := seededRemote(map[string][]byte{
+		parentYml:             []byte("resources:\n  - other.yaml\n"),
+		"platform/other.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n  namespace: agent-platform\n"),
+	})
+	committer := newCommitter(t, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+
+	res, err := committer.Commit(t.Context(), gitops.Request{
+		Namespace: namespace, Write: mcpServer("docs"),
+		Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.PullRequest)
+	prs := remote.PullRequests()
+	require.Len(t, prs, 1)
+	head := remote.Files(labGitops, prs[0].Head)
+	assert.NotContains(t, head, parentFile, "no kustomization.yaml next to the parent's kustomization.yml")
+	var parent struct {
+		Resources []string `json:"resources"`
+	}
+	require.NoError(t, sigsyaml.Unmarshal(head[parentYml], &parent))
+	assert.Equal(t, []string{"other.yaml", "connector-manager"}, parent.Resources)
+
+	t.Run("kustomize builds the pull request's head with the new connector", func(t *testing.T) {
+		assert.Equal(t, []string{"docs", "other"}, kustomizeBuild(t, head, "platform"))
 	})
 }
 
