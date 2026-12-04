@@ -5,11 +5,11 @@ go 1.27.0
 require (
 	github.com/giantswarm/gitops-commit v0.13.0
 	github.com/giantswarm/mcp-oauth v1.26.3
-	github.com/giantswarm/mcp-toolkit v0.15.0
+	github.com/giantswarm/mcp-toolkit v0.18.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.1.1
 	github.com/giantswarm/muster/v5 v5.66.2
-	github.com/mark3labs/mcp-go v1.7.0
+	github.com/mark3labs/mcp-go v1.7.1-0.20261203111255-655425f9a438
 	github.com/mark3labs/mcp-go/otel v0.54.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
