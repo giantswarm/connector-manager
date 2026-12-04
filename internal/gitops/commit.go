@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/giantswarm/gitops-commit/commit"
+	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/target/flux"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -192,6 +193,11 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		}
 		return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens: choose a connector or namespace name without those words, change the .sops.yaml rule so that it does not match the path, or use mode apply`,
 			apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository)
+	case errors.Is(err, layout.ErrMultipleKustomizationFiles):
+		// Kustomize refuses a directory with two kustomization files, and
+		// gitops-commit cannot tell which one to edit. Its message names the
+		// directory and the files.
+		return nil, fmt.Errorf("%w: connector %s/%s: %w; keep one kustomization file there", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), err)
 	case err != nil:
 		return nil, c.commitError(err)
 	}
@@ -201,6 +207,11 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		Kustomization: loc.kustomization, Branch: branch, Author: gh.Login,
 	}
 	for _, f := range plan.Files {
+		if f.Action == layout.Missing {
+			// A removal of a file the base no longer carries changes
+			// nothing: inDirectory read it, and it went before the plan.
+			continue
+		}
 		shown := File{Path: f.Path, Action: string(f.Action)}
 		if req.DryRun {
 			shown.Content = string(f.Content)
@@ -223,8 +234,13 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		return res, nil
 	}
 	title := fmt.Sprintf("feat(connector-manager): %s connector %s/%s", req.Verb, obj.GetNamespace(), obj.GetName())
-	prs, err := commit.Open(ctx, remote, commit.Request{Branch: branch, Title: title, Body: body(req, gh.Login, res)}, []commit.Change{plan.Change()})
-	if err != nil {
+	prs, err := forge.Open(ctx, remote, forge.Request{Branch: branch, Title: title, Body: body(req, gh.Login, res)}, []forge.Change{plan.Change()})
+	switch {
+	case errors.Is(err, forge.ErrFileExists):
+		// A file the plan adds landed on the base after the plan read it;
+		// forge.Open refuses it before it writes anything.
+		return nil, fmt.Errorf("%w: connector %s/%s: the file was added on the base meanwhile (%w); call again", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), err)
+	case err != nil:
 		return nil, c.commitError(err)
 	}
 	for _, pr := range prs {
@@ -244,7 +260,7 @@ func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location
 	switch {
 	case err == nil && raw != nil:
 		return nil
-	case err != nil && !errors.Is(err, commit.ErrFileNotFound):
+	case err != nil && !errors.Is(err, forge.ErrFileNotFound):
 		return c.commitError(err)
 	}
 	obj := req.object()
@@ -287,9 +303,9 @@ func (c *Committer) locate(ctx context.Context, req Request) (location, error) {
 	if nested(ks, "spec", "kubeConfig", "secretRef", "name") != "" {
 		return location{}, fmt.Errorf("%w: %s applies to another cluster (spec.kubeConfig)", apperr.ErrInvalid, owner)
 	}
-	src := provenance.SourceRef{Kind: nested(ks, "spec", "sourceRef", "kind"), Name: nested(ks, "spec", "sourceRef", "name"), Namespace: nested(ks, "spec", "sourceRef", "namespace")}
-	flux := provenance.Flux{Kustomizations: []provenance.Kustomization{{Name: owner.Name, Namespace: owner.Namespace, SourceRef: src, Path: nested(ks, "spec", "path")}}}
-	if src.Kind == provenance.KindGitRepository {
+	src := flux.SourceRef{Kind: nested(ks, "spec", "sourceRef", "kind"), Name: nested(ks, "spec", "sourceRef", "name"), Namespace: nested(ks, "spec", "sourceRef", "namespace")}
+	objects := flux.Objects{Kustomizations: []flux.Kustomization{{Name: owner.Name, Namespace: owner.Namespace, SourceRef: src, Path: nested(ks, "spec", "path")}}}
+	if src.Kind == flux.KindGitRepository {
 		srcNS := src.Namespace
 		if srcNS == "" {
 			srcNS = owner.Namespace
@@ -299,10 +315,10 @@ func (c *Committer) locate(ctx context.Context, req Request) (location, error) {
 			return location{}, fmt.Errorf("%w: read GitRepository %s/%s: %v", apperr.ErrUnavailable, srcNS, src.Name, err)
 		}
 		if err == nil {
-			flux.GitRepositories = []provenance.GitRepository{{Name: src.Name, Namespace: srcNS, URL: nested(repo, "spec", "url"), Branch: nested(repo, "spec", "ref", "branch")}}
+			objects.GitRepositories = []flux.GitRepository{{Name: src.Name, Namespace: srcNS, URL: nested(repo, "spec", "url"), Branch: nested(repo, "spec", "ref", "branch")}}
 		}
 	}
-	loc, err := flux.Resolve(owner.Namespace, owner.Name)
+	loc, err := objects.Resolve(owner.Namespace, owner.Name)
 	if err != nil {
 		return location{}, fmt.Errorf("%w: %s: %v", apperr.ErrInvalid, owner, err)
 	}
@@ -325,7 +341,7 @@ func body(req Request, login string, res *Result) string {
 
 // commitError answers a token GitHub refused with the grant to renew.
 func (c *Committer) commitError(err error) error {
-	auth, ok := errors.AsType[*commit.AuthError](err)
+	auth, ok := errors.AsType[*forge.AuthError](err)
 	if !ok {
 		return err
 	}
