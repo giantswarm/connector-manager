@@ -3,7 +3,7 @@ module github.com/giantswarm/connector-manager
 go 1.27.0
 
 require (
-	github.com/giantswarm/gitops-commit v0.13.0
+	github.com/giantswarm/gitops-commit v0.15.1
 	github.com/giantswarm/mcp-oauth v1.26.3
 	github.com/giantswarm/mcp-toolkit v0.15.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
@@ -37,7 +37,7 @@ require (
 	cloud.google.com/go/monitoring v1.30.0 // indirect
 	cloud.google.com/go/storage v1.63.1 // indirect
 	code.dny.dev/ssrf v0.3.0 // indirect
-	filippo.io/age v1.3.2 // indirect
+	filippo.io/age v1.4.0 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.22.0 // indirect
@@ -111,8 +111,6 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/gnostic-models v0.7.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/go-github/v93 v93.0.0 // indirect
-	github.com/google/go-querystring v1.2.0 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/s2a-go v0.1.9 // indirect
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510 // indirect
