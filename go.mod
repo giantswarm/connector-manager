@@ -7,7 +7,7 @@ require (
 	github.com/giantswarm/mcp-oauth v1.27.0
 	github.com/giantswarm/mcp-toolkit v0.18.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
-	github.com/giantswarm/mcp-toolkit/telemetry v0.1.1
+	github.com/giantswarm/mcp-toolkit/telemetry v0.2.0
 	github.com/giantswarm/muster/v5 v5.69.0
 	github.com/mark3labs/mcp-go v1.7.1-0.20261203111255-655425f9a438
 	github.com/mark3labs/mcp-go/otel v0.54.0
@@ -187,7 +187,7 @@ require (
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/sdk v1.48.0 // indirect
-	go.opentelemetry.io/otel/sdk/log v1.47.0 // indirect
+	go.opentelemetry.io/otel/sdk/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/sdk/metric v1.48.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.1 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
