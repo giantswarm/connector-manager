@@ -272,9 +272,9 @@ components:
         request: a person enters its value on credential-api's page (`202`),
         and the repeated request writes the connector naming the new Secret,
         `tenant-credential-connector-<name>-` and five generated characters.
-        A missing `valueFrom.key` reads `api_key`; a missing `clientIdKey` and
-        `clientSecretKey` read `client_id` and `client_secret` (RFC 6749). A
-        credential in a plain `headers` value is refused. `approval` and
+        Only the Secret's name may be left out: `valueFrom.key` stays
+        required, and a missing `clientIdKey` and `clientSecretKey` read
+        muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` and
         `restartRequestedAt` are refused here.
       additionalProperties: true
       properties:
@@ -334,9 +334,9 @@ components:
             secretName:
               type: string
               description: The new Secret's name, once its value is saved
-            callbackURL:
+            redirectURI:
               type: string
-              description: The redirect URI an OAuth client registers at its authorization server
+              description: The redirect URI (RFC 6749 section 3.1.2) an OAuth client registers at its authorization server: muster's OAuth callback for the connector's namespace
             elicitation:
               type: object
               description: An MCP URL mode elicitation (ElicitRequestURLParams) of credential-api's page

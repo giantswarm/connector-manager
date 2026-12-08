@@ -39,7 +39,8 @@ type credentialTools struct {
 	svc       *service.Service
 	server    *mcpserver.MCPServer
 	lifecycle context.Context
-	// watches are the elicitation IDs whose completion a goroutine awaits.
+	// watches are the sessions and elicitation IDs whose completion a
+	// goroutine awaits: a session that repeats the call gets its own.
 	watches sync.Map
 }
 
@@ -88,8 +89,8 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 		}
 		if !clientSupportsURLElicitation(ctx) {
 			refusal := "url_elicitation_required: " + res.Credential.Elicitation.Message
-			if callback := res.Credential.CallbackURL; callback != "" {
-				refusal += " First register " + callback + " as the client's callback URL at the authorization server."
+			if redirectURI := res.Credential.RedirectURI; redirectURI != "" {
+				refusal += " First register " + redirectURI + " as the client's redirect URI at the authorization server."
 			}
 			return mcp.NewToolResultError(refusal + " This client declared no URL elicitation, so it cannot open credential-api's page for you; nothing was written. " +
 				"Repeat the call from a client with URL elicitation support, or make the change in the Dev Portal."), nil
@@ -102,6 +103,9 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 		return nil, mcp.URLElicitationRequiredError{Elicitations: []mcp.ElicitationParams{elicitation}}
 	}
 }
+
+// watchKey is a completion a session awaits.
+type watchKey struct{ session, elicitationID string }
 
 // pendingElicitation is the elicitation res waits on, nil when it waits on
 // none.
@@ -135,11 +139,12 @@ func (c *credentialTools) notifyComplete(ctx context.Context, elicitationID stri
 	if session == nil || c.server == nil {
 		return
 	}
-	if _, active := c.watches.LoadOrStore(elicitationID, struct{}{}); active {
+	key := watchKey{session: session.SessionID(), elicitationID: elicitationID}
+	if _, active := c.watches.LoadOrStore(key, struct{}{}); active {
 		return
 	}
 	go func() {
-		defer c.watches.Delete(elicitationID)
+		defer c.watches.Delete(key)
 		watch, cancel := context.WithTimeout(c.lifecycle, credentialWatchTimeout)
 		defer cancel()
 		if c.svc.AwaitCredentialOperation(watch, elicitationID) {

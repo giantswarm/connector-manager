@@ -7,12 +7,12 @@ import (
 	"github.com/giantswarm/connector-manager/internal/apperr"
 )
 
-// The Secret keys of a new Secret where the spec names none: api_key for a
-// header, and the RFC 6749 client_id and client_secret for an OAuth client.
+// The Secret keys muster reads an OAuth client from when
+// clientCredentialsSecretRef names none: the defaults of muster's
+// ClientCredentialsSecretRef.clientIdKey and clientSecretKey.
 const (
-	KeyAPIKey       = "api_key"
-	KeyClientID     = "client_id"
-	KeyClientSecret = "client_secret"
+	DefaultClientIDKey     = "client-id"
+	DefaultClientSecretKey = "client-secret"
 )
 
 // CredentialPrefix starts the name of every Secret credential-api writes
@@ -57,11 +57,11 @@ type NewSecret struct {
 func (n NewSecret) OAuthClient() bool { return n.Header == "" }
 
 // FindNewSecret is the one reference of spec without a Secret name, nil when
-// every reference names one. A headersFrom entry without valueFrom.key reads
-// KeyAPIKey, and a client reference without clientIdKey or clientSecretKey
-// reads KeyClientID and KeyClientSecret: spec is completed with them. More
-// than one reference without a name, and a token exchange's client without
-// one, are refused.
+// every reference names one. Only the Secret's name may be left out: a
+// headersFrom entry still names its valueFrom.key, which muster requires, and
+// a client reference without clientIdKey or clientSecretKey reads muster's
+// defaults, which the API server fills in. More than one reference without a
+// name, and a token exchange's client without one, are refused.
 func FindNewSecret(spec Spec) (*NewSecret, error) {
 	var found []NewSecret
 	entries, _ := spec[fieldHeadersFrom].([]any)
@@ -76,7 +76,7 @@ func FindNewSecret(spec Spec) (*NewSecret, error) {
 			return nil, fmt.Errorf("%w: a headersFrom entry without a Secret name asks for a new key, and needs the header's name", apperr.ErrInvalid)
 		}
 		if stringOf(from, fieldKey) == "" {
-			from[fieldKey] = KeyAPIKey
+			return nil, fmt.Errorf("%w: headersFrom %s: valueFrom.key names the new Secret's key muster sends; only valueFrom.name may be left out", apperr.ErrInvalid, header)
 		}
 		found = append(found, NewSecret{Header: header, Keys: []string{stringOf(from, fieldKey)}})
 	}
@@ -94,13 +94,10 @@ func FindNewSecret(spec Spec) (*NewSecret, error) {
 			if stringOf(ref, "namespace") != "" {
 				return nil, fmt.Errorf("%w: a new OAuth client's Secret is in the connector's namespace: leave out clientCredentialsSecretRef.namespace", apperr.ErrInvalid)
 			}
-			if stringOf(ref, fieldClientIDKey) == "" {
-				ref[fieldClientIDKey] = KeyClientID
-			}
-			if stringOf(ref, fieldClientSecretKey) == "" {
-				ref[fieldClientSecretKey] = KeyClientSecret
-			}
-			found = append(found, NewSecret{Keys: []string{stringOf(ref, fieldClientIDKey), stringOf(ref, fieldClientSecretKey)}})
+			found = append(found, NewSecret{Keys: []string{
+				stringOr(ref, fieldClientIDKey, DefaultClientIDKey),
+				stringOr(ref, fieldClientSecretKey, DefaultClientSecretKey),
+			}})
 		}
 	}
 	switch len(found) {
@@ -139,4 +136,11 @@ func SetNewSecretName(spec Spec, n NewSecret, secret string) {
 func stringOf(fields map[string]any, key string) string {
 	value, _ := fields[key].(string)
 	return value
+}
+
+func stringOr(fields map[string]any, key, def string) string {
+	if value := stringOf(fields, key); value != "" {
+		return value
+	}
+	return def
 }

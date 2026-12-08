@@ -51,9 +51,10 @@ rule; the write as the person asks it.
 
 ### Entering a new key
 
-A reference without a Secret name asks for a new key, one per call. A missing `valueFrom.key` reads
-`api_key`; a missing `clientIdKey` and `clientSecretKey` read `client_id` and `client_secret`
-(RFC 6749). A value is entered only on credential-api's page, never in a call:
+A reference without a Secret name asks for a new key, one per call, as `generateName` does for an
+object: only the name is left out. `valueFrom.key` stays required, as muster requires it; a missing
+`clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`, which
+the API server fills in. A value is entered only on credential-api's page, never in a call:
 
 1. connector-manager dry-runs, as the person, the create of a Secret with `generateName`
    `tenant-credential-connector-<connector>-` and the connector's write: a person who may not
@@ -78,7 +79,8 @@ A reference without a Secret name asks for a new key, one per call. A missing `v
 `dryRun` runs step 1 and opens no page. A cancelled operation (`Denied`) or one whose outcome is
 uncertain is answered with `conflict`; a new `requestId` starts over.
 
-For an OAuth client, the answer and the page name the callback URL to register with the client:
+For an OAuth client, the answer (`credential.redirectURI`) and the page name the redirect URI
+(RFC 6749 section 3.1.2) to register with the client:
 muster's OAuth proxy callback, `<muster url>/oauth/proxy/callback` (muster's
 `oauth.mcpClient.callbackPath`) for a connector of muster's namespace, and
 `<muster url>/oauth/ns/<namespace>/callback` for one of another namespace.

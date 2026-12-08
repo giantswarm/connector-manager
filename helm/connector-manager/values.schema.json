@@ -280,7 +280,7 @@
                 },
                 "url": {
                     "type": "string",
-                    "description": "muster's public URL (its `oauth.mcpClient.publicUrl`): the callback URL an OAuth client registers starts with it. Empty: answers name no callback URL."
+                    "description": "muster's public URL (its `oauth.mcpClient.publicUrl`): the redirect URI an OAuth client registers starts with it. Empty: answers name no redirect URI."
                 }
             }
         },

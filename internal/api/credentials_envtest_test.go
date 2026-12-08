@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,9 +189,9 @@ func oauthClientSpec() map[string]any {
 // asks for a new key.
 func apiKeySpec(header, secret string) map[string]any {
 	spec := plainSpec()
-	valueFrom := map[string]any{"type": "Secret"}
+	valueFrom := map[string]any{"type": "Secret", "key": "token"}
 	if secret != "" {
-		valueFrom["name"], valueFrom["key"] = secret, "api_key"
+		valueFrom["name"] = secret
 	}
 	spec["headersFrom"] = []any{map[string]any{"name": header, "valueFrom": valueFrom}}
 	return spec
@@ -243,8 +244,8 @@ func TestEnvtestCredentials(t *testing.T) {
 		assert.Equal(t, client.Request{ // #nosec G101 -- a Secret's name, no value
 			RequestID: op.request.RequestID, Person: client.Person{Issuer: "https://dex.example.test", Subject: "orgadmin"},
 			Namespace: orgNS, GenerateName: "tenant-credential-connector-search-", Mode: client.ModeApply, Verb: client.VerbCreate,
-			Fields: client.Fields{Type: "object", Required: []string{"api_key"}, Properties: map[string]client.Field{
-				"api_key": {Type: "string", Title: "API key", WriteOnly: true, MinLength: 1, Description: op.request.Fields.Properties["api_key"].Description},
+			Fields: client.Fields{Type: "object", Required: []string{"token"}, Properties: map[string]client.Field{
+				"token": {Type: "string", Title: "API key", WriteOnly: true, MinLength: 1, Description: op.request.Fields.Properties["token"].Description},
 			}},
 			Consumers:   []client.Consumer{{Kind: "MCPServer", Name: "search"}},
 			Description: "Connector org-acme/search sends this value as header X-API-Key.",
@@ -262,8 +263,8 @@ func TestEnvtestCredentials(t *testing.T) {
 		require.NotNil(t, res.Credential)
 		assert.Equal(t, searchSecret, res.Credential.SecretName)
 		assert.Nil(t, res.Credential.Elicitation)
-		assert.NotContains(t, text, "value-api_key")
-		assert.Equal(t, []any{map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": searchSecret, "key": "api_key"}}},
+		assert.NotContains(t, text, "value-token")
+		assert.Equal(t, []any{map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": searchSecret, "key": "token"}}},
 			nested(t, h.get(orgNS, "search"), "spec", "headersFrom"))
 	})
 
@@ -289,28 +290,28 @@ func TestEnvtestCredentials(t *testing.T) {
 		found, err := sopsenc.InspectSecret([]byte(file))
 		require.NoError(t, err, "the encrypted Secret lands as credential-api made it")
 		assert.Equal(t, gitOrgNS, found.Namespace)
-		assert.NotContains(t, file, "value-api_key")
+		assert.NotContains(t, file, "value-token")
 		h.assertAbsent(gitOrgNS, "wiki")
 		assert.False(t, h.secretExists(gitOrgNS, name), "nothing is written live in mode commit")
 	})
 
-	t.Run("an OAuth client connector: a new client in mode apply, with muster's callback URL to register", func(t *testing.T) {
+	t.Run("an OAuth client connector: a new client in mode apply, with muster's redirect URI to register", func(t *testing.T) {
 		args := map[string]any{"name": "tracker", "namespace": orgNS, "spec": oauthClientSpec()}
-		callback := musterURL + "/oauth/ns/" + orgNS + "/callback"
+		redirectURI := musterURL + "/oauth/ns/" + orgNS + "/callback"
 		text, isErr := h.tool("orgadmin", ToolCreateConnector, args)
 		require.True(t, isErr, text)
-		assert.Contains(t, text, "First register "+callback+" as the client's callback URL at the authorization server.")
+		assert.Contains(t, text, "First register "+redirectURI+" as the client's redirect URI at the authorization server.")
 		assert.NotContains(t, text, pageOrigin)
 		op := api.latest(t)
-		assert.Equal(t, []string{"client_id", "client_secret"}, op.request.Fields.Required)
-		assert.Contains(t, op.request.Description, "Register this callback URL (redirect URI) with the client at the authorization server: "+callback)
+		assert.Equal(t, []string{"client-id", "client-secret"}, op.request.Fields.Required, "muster's default keys")
+		assert.Contains(t, op.request.Description, "Register this redirect URI (callback URL) with the client at the authorization server: "+redirectURI)
 
 		name := api.save(t, "orgadmin", op.status.ID, saveOptions{})
 		text, isErr = h.tool("orgadmin", ToolCreateConnector, args)
 		require.False(t, isErr, text)
 		res := h.result(text)
-		assert.Equal(t, callback, res.Credential.CallbackURL)
-		assert.Equal(t, map[string]any{"name": name, "clientIdKey": "client_id", "clientSecretKey": "client_secret"},
+		assert.Equal(t, redirectURI, res.Credential.RedirectURI)
+		assert.Equal(t, map[string]any{"name": name, "clientIdKey": "client-id", "clientSecretKey": "client-secret"},
 			nested(t, h.get(orgNS, "tracker"), "spec", "auth", "authorizationServer", "clientCredentialsSecretRef"))
 	})
 
@@ -324,15 +325,15 @@ func TestEnvtestCredentials(t *testing.T) {
 		text, isErr = h.tool("gitadmin", ToolCreateConnector, args)
 		require.False(t, isErr, text)
 		res := h.result(text)
-		assert.Equal(t, musterURL+"/oauth/ns/"+gitOrgNS+"/callback", res.Credential.CallbackURL)
-		assert.Contains(t, h.prFile(gitopsRepo, "platform/connector-manager/org-git.tickets.yaml"), "clientIdKey: client_id")
+		assert.Equal(t, musterURL+"/oauth/ns/"+gitOrgNS+"/callback", res.Credential.RedirectURI)
+		assert.NotContains(t, h.prFile(gitopsRepo, "platform/connector-manager/org-git.tickets.yaml"), "clientIdKey", "muster's defaults stay implicit")
 		found, err := sopsenc.InspectSecret([]byte(h.prFile(gitopsRepo, "platform/connector-manager/"+name+"-secret.enc.yaml")))
 		require.NoError(t, err)
-		assert.Equal(t, []string{"client_id", "client_secret"}, found.Keys)
+		assert.Equal(t, []string{"client-id", "client-secret"}, found.Keys)
 	})
 
 	t.Run("a connector may name an existing Secret: no operation, admission decides", func(t *testing.T) {
-		_, err := h.typed.CoreV1().Secrets(orgNS).Create(h.ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shared-key"}, StringData: map[string]string{"api_key": "x"}}, metav1.CreateOptions{})
+		_, err := h.typed.CoreV1().Secrets(orgNS).Create(h.ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shared-key"}, StringData: map[string]string{"token": "x"}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		before := api.count()
 		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "reuse", "namespace": orgNS, "spec": apiKeySpec("Authorization", "shared-key")})
@@ -506,6 +507,27 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		h.get(orgNS, "legacy")
 	})
 
+	t.Run("2025-11-25: a session that repeats the pending call gets its own completion notification", func(t *testing.T) {
+		first, firstCtx := h.legacySession(mcp.ProtocolVersion20251125, true)
+		second, secondCtx := h.legacySession(mcp.ProtocolVersion20251125, true)
+		for _, ctx := range []context.Context{firstCtx, secondCtx} {
+			response := h.rawCall(ctx, toolCall(ToolCreateConnector, args("reconnected"), nil))
+			require.EqualValues(t, mcp.URL_ELICITATION_REQUIRED, response["error"].(map[string]any)["code"])
+		}
+		op := api.latest(t)
+		api.save(t, "orgadmin", op.status.ID, saveOptions{})
+		for _, session := range []*legacySession{first, second} {
+			select {
+			case notification := <-session.ch:
+				raw, err := json.Marshal(notification)
+				require.NoError(t, err)
+				assert.Contains(t, string(raw), op.status.ID)
+			case <-time.After(10 * time.Second):
+				t.Fatal("no notifications/elicitation/complete")
+			}
+		}
+	})
+
 	t.Run("without URL elicitation: a refusal without the page's URL, pointing to a client with URL elicitation or the Dev Portal", func(t *testing.T) {
 		_, ctx := h.legacySession(mcp.ProtocolVersion20251125, false)
 		response := h.rawCall(ctx, toolCall(ToolCreateConnector, args("plain"), nil))
@@ -594,7 +616,7 @@ func (s *legacySession) SetProtocolVersion(v string) {
 // 2026-07-28 that declares, or not, URL elicitation.
 func (h *harness) legacySession(version string, withURL bool) (*legacySession, context.Context) {
 	h.t.Helper()
-	session := &legacySession{id: fmt.Sprintf("legacy-%v", withURL), ch: make(chan mcp.JSONRPCNotification, 16)}
+	session := &legacySession{id: fmt.Sprintf("legacy-%v-%d", withURL, legacySessions.Add(1)), ch: make(chan mcp.JSONRPCNotification, 16)}
 	require.NoError(h.t, h.mcp.RegisterSession(h.ctx, session))
 	h.t.Cleanup(func() { h.mcp.UnregisterSession(context.Background(), session.SessionID()) })
 	ctx := h.mcp.WithContext(h.as("orgadmin"), session)
@@ -608,5 +630,8 @@ func (h *harness) legacySession(version string, withURL bool) (*legacySession, c
 	require.Nil(h.t, res["error"], res)
 	return session, ctx
 }
+
+// legacySessions numbers the sessions legacySession registers.
+var legacySessions atomic.Int64
 
 var _ mcpserver.SessionWithClientInfo = (*legacySession)(nil)

@@ -9,33 +9,32 @@ import (
 func TestFindNewSecretIsTheReferenceWithoutAName(t *testing.T) {
 	spec := Spec{"headersFrom": []any{
 		map[string]any{"name": "X-Existing", "valueFrom": map[string]any{"type": "Secret", "name": "shared-key", "key": "token"}},
-		map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret"}},
+		map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "key": "token"}},
 	}}
 	ref, err := FindNewSecret(spec)
 	require.NoError(t, err)
-	require.Equal(t, &NewSecret{Header: "X-API-Key", Keys: []string{KeyAPIKey}}, ref)
-	require.Equal(t, KeyAPIKey, spec["headersFrom"].([]any)[1].(map[string]any)["valueFrom"].(map[string]any)["key"], "a missing key reads api_key")
+	require.Equal(t, &NewSecret{Header: "X-API-Key", Keys: []string{"token"}}, ref)
 
 	SetNewSecretName(spec, *ref, "tenant-credential-connector-search-x7k2q")
 	require.Equal(t, []any{
 		map[string]any{"name": "X-Existing", "valueFrom": map[string]any{"type": "Secret", "name": "shared-key", "key": "token"}},
-		map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": "tenant-credential-connector-search-x7k2q", "key": KeyAPIKey}},
+		map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": "tenant-credential-connector-search-x7k2q", "key": "token"}},
 	}, spec["headersFrom"])
 	ref, err = FindNewSecret(spec)
 	require.NoError(t, err)
 	require.Nil(t, ref, "every reference names a Secret")
 }
 
-func TestFindNewSecretOfAnOAuthClientUsesTheRFC6749Keys(t *testing.T) {
+func TestFindNewSecretOfAnOAuthClientReadsMustersDefaultKeys(t *testing.T) {
 	spec := Spec{"auth": map[string]any{"type": "oauth", "authorizationServer": map[string]any{
 		"issuer": "https://auth.example.com", "clientCredentialsSecretRef": map[string]any{},
 	}}}
 	ref, err := FindNewSecret(spec)
 	require.NoError(t, err)
-	require.Equal(t, &NewSecret{Keys: []string{KeyClientID, KeyClientSecret}}, ref)
+	require.Equal(t, &NewSecret{Keys: []string{DefaultClientIDKey, DefaultClientSecretKey}}, ref)
 	require.True(t, ref.OAuthClient())
 	SetNewSecretName(spec, *ref, "client")
-	require.Equal(t, map[string]any{"name": "client", "clientIdKey": KeyClientID, "clientSecretKey": KeyClientSecret},
+	require.Equal(t, map[string]any{"name": "client"},
 		spec["auth"].(map[string]any)["authorizationServer"].(map[string]any)["clientCredentialsSecretRef"])
 }
 
@@ -45,10 +44,11 @@ func TestFindNewSecretRefusals(t *testing.T) {
 		want string
 	}{
 		"two new keys": {Spec{"headersFrom": []any{
-			map[string]any{"name": "A", "valueFrom": map[string]any{"type": "Secret"}},
-			map[string]any{"name": "B", "valueFrom": map[string]any{"type": "Secret"}},
+			map[string]any{"name": "A", "valueFrom": map[string]any{"type": "Secret", "key": "token"}},
+			map[string]any{"name": "B", "valueFrom": map[string]any{"type": "Secret", "key": "token"}},
 		}}, "one new key"},
-		"a header without its name":               {Spec{"headersFrom": []any{map[string]any{"valueFrom": map[string]any{"type": "Secret"}}}}, "header's name"},
+		"a header without its name":               {Spec{"headersFrom": []any{map[string]any{"valueFrom": map[string]any{"type": "Secret", "key": "token"}}}}, "header's name"},
+		"a header without its key":                {Spec{"headersFrom": []any{map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret"}}}}, "valueFrom.key"},
 		"a token exchange client":                 {Spec{"auth": map[string]any{"tokenExchange": map[string]any{"clientCredentialsSecretRef": map[string]any{}}}}, "existing Secret"},
 		"an OAuth client without auth.type oauth": {Spec{"auth": map[string]any{"type": "none", "authorizationServer": map[string]any{"clientCredentialsSecretRef": map[string]any{}}}}, "auth.type oauth"},
 		"an OAuth client in another namespace":    {Spec{"auth": map[string]any{"type": "oauth", "authorizationServer": map[string]any{"clientCredentialsSecretRef": map[string]any{"namespace": "other"}}}}, "namespace"},

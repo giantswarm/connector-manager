@@ -55,7 +55,7 @@ const specDescription = "A muster MCPServer spec: type (streamable-http or sse),
 // specKinds are the connector kinds create and update take, in their
 // descriptions.
 const specKinds = "Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). " +
-	"A reference without a Secret name asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. " +
+	"A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. " +
 	"Plain header credentials are refused. approval and restartRequestedAt are not written here."
 
 // Info is get_info's answer.

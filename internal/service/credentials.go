@@ -69,10 +69,10 @@ func (s *Service) WithCredentials(cfg CredentialConfig) *Service {
 type CredentialResult struct {
 	// SecretName is the new Secret's name, known once the value is saved.
 	SecretName string `json:"secretName,omitempty"`
-	// CallbackURL is the redirect URI an OAuth client registers at its
-	// authorization server: muster's OAuth callback for the connector's
-	// namespace.
-	CallbackURL string `json:"callbackURL,omitempty"`
+	// RedirectURI is the redirection endpoint (RFC 6749 section 3.1.2) an
+	// OAuth client registers at its authorization server: muster's OAuth
+	// callback for the connector's namespace.
+	RedirectURI string `json:"redirectURI,omitempty"`
 	// Elicitation is the URL mode elicitation of the open operation, while
 	// the value is pending.
 	Elicitation *Elicitation `json:"elicitation,omitempty"`
@@ -117,7 +117,7 @@ const placeholderSuffix = "00000"
 // it is saved, desired names the Secret, and in mode commit req carries its
 // encrypted file.
 func (s *Service) landNewSecret(ctx context.Context, caller *kube.Clients, w Write, ref *connector.NewSecret, desired *unstructured.Unstructured, create bool, req *gitops.Request) (stop *Result, view *CredentialResult, err error) {
-	view = &CredentialResult{CallbackURL: s.callbackURL(w.Namespace, *ref)}
+	view = &CredentialResult{RedirectURI: s.redirectURI(w.Namespace, *ref)}
 	if s.credentials.API == nil {
 		return nil, nil, fmt.Errorf("%w: no credential-api is configured here, so no value can be entered: name an existing Secret in the reference; nothing was written", apperr.ErrUnsupported)
 	}
@@ -134,7 +134,7 @@ func (s *Service) landNewSecret(ctx context.Context, caller *kube.Clients, w Wri
 		return nil, nil, err
 	}
 	if w.DryRun {
-		view.Next = "the API server admitted the Secret's create and the connector's write as you; call again without dryRun to open credential-api's page, where you enter " + valueWords(*ref) + callbackWords(view)
+		view.Next = "the API server admitted the Secret's create and the connector's write as you; call again without dryRun to open credential-api's page, where you enter " + valueWords(*ref) + redirectWords(view)
 		return &Result{Mode: w.Mode, DryRun: true, Connector: connector.FromObject(admitted), Credential: view, Next: view.Next}, view, nil
 	}
 	request, err := s.credentialRequest(ctx, w, *ref, generateName, view, *req, desired)
@@ -154,7 +154,7 @@ func (s *Service) landNewSecret(ctx context.Context, caller *kube.Clients, w Wri
 	default:
 		message := fmt.Sprintf("Enter %s on credential-api's page.", valueWords(*ref))
 		view.Elicitation = &Elicitation{Mode: ElicitationModeURL, ElicitationID: status.ID, URL: status.URL, Message: message}
-		view.Next = "Open " + status.URL + " signed in as yourself and enter " + valueWords(*ref) + callbackWords(view) + ", then call again with the same arguments. Never send a value to a tool or a chat."
+		view.Next = "Open " + status.URL + " signed in as yourself and enter " + valueWords(*ref) + redirectWords(view) + ", then call again with the same arguments. Never send a value to a tool or a chat."
 		return &Result{Mode: w.Mode, Pending: true, Credential: view, Next: view.Next}, view, nil
 	}
 	if err := generatedName(generateName, status.Name); err != nil {
@@ -269,8 +269,8 @@ func credentialDescription(w Write, ref connector.NewSecret, view *CredentialRes
 		return what + " sends this value as header " + ref.Header + "."
 	}
 	what += " signs people in with this OAuth client."
-	if view.CallbackURL != "" {
-		what += " Register this callback URL (redirect URI) with the client at the authorization server: " + view.CallbackURL
+	if view.RedirectURI != "" {
+		what += " Register this redirect URI (callback URL) with the client at the authorization server: " + view.RedirectURI
 	}
 	return what
 }
@@ -357,10 +357,10 @@ func (s *Service) dryRunConnector(ctx context.Context, caller *kube.Clients, w W
 	return admitted, nil
 }
 
-// callbackURL is the redirect URI an OAuth client of a connector of
+// redirectURI is the redirect URI an OAuth client of a connector of
 // namespace registers: muster's callback of its own namespace, or the
 // namespace's own (muster's OAuthProxyNamespaceCallbackPath).
-func (s *Service) callbackURL(namespace string, ref connector.NewSecret) string {
+func (s *Service) redirectURI(namespace string, ref connector.NewSecret) string {
 	if !ref.OAuthClient() || s.credentials.MusterURL == "" {
 		return ""
 	}
@@ -383,12 +383,12 @@ func valueWords(ref connector.NewSecret) string {
 	return "the API key of header " + ref.Header
 }
 
-// callbackWords asks for the redirect URI's registration, when there is one.
-func callbackWords(view *CredentialResult) string {
-	if view.CallbackURL == "" {
+// redirectWords asks for the redirect URI's registration, when there is one.
+func redirectWords(view *CredentialResult) string {
+	if view.RedirectURI == "" {
 		return ""
 	}
-	return " (register " + view.CallbackURL + " as the client's callback URL at the authorization server first)"
+	return " (register " + view.RedirectURI + " as the client's redirect URI at the authorization server first)"
 }
 
 // credentialAPIError is credential-api's refusal as the tools answer it.

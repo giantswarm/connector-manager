@@ -96,9 +96,9 @@ credentials:
   expirationSeconds: 3600
 
 muster:
-  # -- muster's public URL (its `oauth.mcpClient.publicUrl`): the callback URL
+  # -- muster's public URL (its `oauth.mcpClient.publicUrl`): the redirect URI
   # an OAuth client registers starts with it. Empty: answers name no
-  # callback URL.
+  # redirect URI.
   url: ""
   # -- muster's `oauth.mcpClient.callbackPath`: the callback of the connectors
   # of muster's namespace. A connector of another namespace signs in through

@@ -9,17 +9,17 @@ import (
 	"github.com/giantswarm/connector-manager/internal/connector"
 )
 
-func TestCallbackURLIsMustersCallbackOfTheConnectorsNamespace(t *testing.T) {
-	oauthClient := connector.NewSecret{Keys: []string{connector.KeyClientID, connector.KeyClientSecret}}
+func TestRedirectURIIsMustersCallbackOfTheConnectorsNamespace(t *testing.T) {
+	oauthClient := connector.NewSecret{Keys: []string{connector.DefaultClientIDKey, connector.DefaultClientSecretKey}}
 	s := New(nil, Config{DefaultNamespace: "agent-platform"}, nil).WithCredentials(CredentialConfig{MusterURL: "https://muster.example.test/"})
-	require.Equal(t, "https://muster.example.test/oauth/proxy/callback", s.callbackURL("agent-platform", oauthClient))
-	require.Equal(t, "https://muster.example.test/oauth/ns/org-acme/callback", s.callbackURL("org-acme", oauthClient))
-	require.Empty(t, s.callbackURL("org-acme", connector.NewSecret{Header: "X-API-Key"}), "an API key registers nothing")
+	require.Equal(t, "https://muster.example.test/oauth/proxy/callback", s.redirectURI("agent-platform", oauthClient))
+	require.Equal(t, "https://muster.example.test/oauth/ns/org-acme/callback", s.redirectURI("org-acme", oauthClient))
+	require.Empty(t, s.redirectURI("org-acme", connector.NewSecret{Header: "X-API-Key"}), "an API key registers nothing")
 
 	s.WithCredentials(CredentialConfig{MusterURL: "https://muster.example.test", CallbackPath: "/oauth/upstream/callback"})
-	require.Equal(t, "https://muster.example.test/oauth/upstream/callback", s.callbackURL("agent-platform", oauthClient))
+	require.Equal(t, "https://muster.example.test/oauth/upstream/callback", s.redirectURI("agent-platform", oauthClient))
 	s.WithCredentials(CredentialConfig{})
-	require.Empty(t, s.callbackURL("agent-platform", oauthClient), "without muster's URL no callback is named")
+	require.Empty(t, s.redirectURI("agent-platform", oauthClient), "without muster's URL no redirect URI is named")
 }
 
 func TestGeneratedNameIsGeneratedFromGenerateName(t *testing.T) {
