@@ -10,8 +10,8 @@ library before the connector cutover (giantswarm/giantswarm#39412).
 |---|---|
 | `cmd` | the `serve` command and its flags |
 | `internal/api` | the MCP tools and the REST API, one answer for both; the public error codes |
-| `internal/service` | the one implementation of the tools: access check, served namespace, writes as the caller, credential-api operations for stored keys |
-| `internal/connector` | the connector in muster's API types; the manager's own rules (no credential in a plain header, hidden header values on reads, the fields other tools own); where a spec names a stored key |
+| `internal/service` | the one implementation of the tools: access check, served namespace, writes as the caller, credential-api operations for new keys |
+| `internal/connector` | the connector in muster's API types; the manager's own rules (no credential in a plain header, hidden header values on reads, the fields other tools own); the Secret reference of a spec that asks for a new key |
 | `internal/gitops` | whether Flux applies a connector from git, and commit mode's pull request |
 | `internal/kube` | the manager's own Kubernetes clients and the caller's |
 | `internal/server` | the two listeners (REST and MCP), mcp-oauth, the GitHub token exchange at muster's broker |

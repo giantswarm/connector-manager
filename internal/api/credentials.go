@@ -12,14 +12,12 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
-	"github.com/giantswarm/connector-manager/internal/connector"
 	"github.com/giantswarm/connector-manager/internal/service"
 )
 
-const (
-	argCredential = "credential"
-	argRequestID  = "requestId"
-)
+// argRequestID starts a new credential operation after one was cancelled or
+// ended uncertain.
+const argRequestID = "requestId"
 
 // credentialInputPrefix starts the key of a credential's input request.
 const credentialInputPrefix = "credential_" // #nosec G101 -- an input request key prefix, not a credential
@@ -29,49 +27,10 @@ const credentialInputPrefix = "credential_" // #nosec G101 -- an input request k
 // lifetime.
 const credentialWatchTimeout = 15 * time.Minute
 
-// credentialArgs are the credential and requestId arguments of
-// create_connector and update_connector.
-func credentialArgs() mcp.ToolOption {
-	return func(t *mcp.Tool) {
-		mcp.WithObject(argCredential, mcp.Description("A stored key: an apiKey header or an oauthClient (with the spec's auth.authorizationServer). Never pass a value"),
-			mcp.Properties(map[string]any{
-				"type": withEnum(property("string", "apiKey: muster sends the value as a header. oauthClient: a client for an authorization server without CIMD or dynamic registration"),
-					connector.CredentialAPIKey, connector.CredentialOAuthClient),
-				"header": property("string", "apiKey: the header, for example X-API-Key or Authorization"),
-				"secret": property("string", "Name an existing Secret of the namespace instead of entering a value (keys api_key, or client_id and client_secret)"),
-				"rotate": property("boolean", "Enter a new value of the Secret the connector names (or of secret), for every connector naming it"),
-			}),
-			mcp.AdditionalProperties(false),
-		)(t)
-		mcp.WithString(argRequestID, mcp.Description("Any new value starts a new credential entry after one was cancelled; the call repeated after a save keeps the same arguments"))(t)
-	}
-}
-
-// property is a JSON Schema property of type typ.
-func property(typ, description string) map[string]any {
-	return map[string]any{"type": typ, "description": description}
-}
-
-// withEnum restricts property to values.
-func withEnum(property map[string]any, values ...string) map[string]any {
-	property["enum"] = values
-	return property
-}
-
-// credentialOf reads a call's credential argument.
-func credentialOf(req mcp.CallToolRequest) (*connector.Credential, error) {
-	v, ok := req.GetArguments()[argCredential]
-	if !ok || v == nil {
-		return nil, nil
-	}
-	if _, ok := v.(map[string]any); !ok {
-		return nil, fmt.Errorf("%w: credential must be an object", apperr.ErrInvalid)
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("%w: credential must be an object", apperr.ErrInvalid)
-	}
-	return connector.DecodeCredential(raw)
+// requestIDArg is the requestId argument of create_connector and
+// update_connector.
+func requestIDArg() mcp.ToolOption {
+	return mcp.WithString(argRequestID, mcp.Description("Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments"))
 }
 
 // credentialTools answers the writes that may need a person to enter a

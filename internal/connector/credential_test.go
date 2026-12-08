@@ -1,62 +1,65 @@
 package connector
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
 
-func TestSetSecretNamesTheSecretForTheCredentialsKind(t *testing.T) {
+func TestFindNewSecretIsTheReferenceWithoutAName(t *testing.T) {
 	spec := Spec{"headersFrom": []any{
-		map[string]any{"name": "x-api-key", "valueFrom": map[string]any{"type": "Secret", "name": "old", "key": "token"}},
-		map[string]any{"name": "X-Other", "valueFrom": map[string]any{"type": "Secret", "name": "other", "key": "token"}},
+		map[string]any{"name": "X-Existing", "valueFrom": map[string]any{"type": "Secret", "name": "shared-key", "key": "token"}},
+		map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret"}},
 	}}
-	apiKey := Credential{Type: CredentialAPIKey, Header: "X-API-Key"}
-	require.NoError(t, SetSecret(spec, apiKey, "new"))
+	ref, err := FindNewSecret(spec)
+	require.NoError(t, err)
+	require.Equal(t, &NewSecret{Header: "X-API-Key", Keys: []string{KeyAPIKey}}, ref)
+	require.Equal(t, KeyAPIKey, spec["headersFrom"].([]any)[1].(map[string]any)["valueFrom"].(map[string]any)["key"], "a missing key reads api_key")
+
+	SetNewSecretName(spec, *ref, "tenant-credential-connector-search-x7k2q")
 	require.Equal(t, []any{
-		map[string]any{"name": "X-Other", "valueFrom": map[string]any{"type": "Secret", "name": "other", "key": "token"}},
-		map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": "new", "key": KeyAPIKey}},
-	}, spec["headersFrom"], "the header's entry is replaced, whatever its case")
-	require.Equal(t, "new", NamedSecret(spec, apiKey))
-
-	oauthClient := Credential{Type: CredentialOAuthClient}
-	require.ErrorContains(t, SetSecret(Spec{"auth": map[string]any{"type": "oauth"}}, oauthClient, "client"), "spec.auth.authorizationServer")
-	spec = Spec{"auth": map[string]any{"type": "oauth", "authorizationServer": map[string]any{"issuer": "https://auth.example.com"}}}
-	require.NoError(t, SetSecret(spec, oauthClient, "client"))
-	require.Equal(t, "client", NamedSecret(spec, oauthClient))
-	require.Equal(t, []string{KeyClientID, KeyClientSecret}, SecretKeys(spec, "client"))
+		map[string]any{"name": "X-Existing", "valueFrom": map[string]any{"type": "Secret", "name": "shared-key", "key": "token"}},
+		map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": "tenant-credential-connector-search-x7k2q", "key": KeyAPIKey}},
+	}, spec["headersFrom"])
+	ref, err = FindNewSecret(spec)
+	require.NoError(t, err)
+	require.Nil(t, ref, "every reference names a Secret")
 }
 
-func TestReferencesAreTheSecretsOfTheConnectorsNamespace(t *testing.T) {
-	spec := Spec{
-		"headersFrom": []any{map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "key", "key": "token"}}},
-		"auth": map[string]any{
-			"authorizationServer": map[string]any{"clientCredentialsSecretRef": map[string]any{"name": "client"}},
-			"tokenExchange":       map[string]any{"clientCredentialsSecretRef": map[string]any{"name": "elsewhere", "namespace": "other"}},
-		},
+func TestFindNewSecretOfAnOAuthClientUsesTheRFC6749Keys(t *testing.T) {
+	spec := Spec{"auth": map[string]any{"type": "oauth", "authorizationServer": map[string]any{
+		"issuer": "https://auth.example.com", "clientCredentialsSecretRef": map[string]any{},
+	}}}
+	ref, err := FindNewSecret(spec)
+	require.NoError(t, err)
+	require.Equal(t, &NewSecret{Keys: []string{KeyClientID, KeyClientSecret}}, ref)
+	require.True(t, ref.OAuthClient())
+	SetNewSecretName(spec, *ref, "client")
+	require.Equal(t, map[string]any{"name": "client", "clientIdKey": KeyClientID, "clientSecretKey": KeyClientSecret},
+		spec["auth"].(map[string]any)["authorizationServer"].(map[string]any)["clientCredentialsSecretRef"])
+}
+
+func TestFindNewSecretRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spec Spec
+		want string
+	}{
+		"two new keys": {Spec{"headersFrom": []any{
+			map[string]any{"name": "A", "valueFrom": map[string]any{"type": "Secret"}},
+			map[string]any{"name": "B", "valueFrom": map[string]any{"type": "Secret"}},
+		}}, "one new key"},
+		"a header without its name":               {Spec{"headersFrom": []any{map[string]any{"valueFrom": map[string]any{"type": "Secret"}}}}, "header's name"},
+		"a token exchange client":                 {Spec{"auth": map[string]any{"tokenExchange": map[string]any{"clientCredentialsSecretRef": map[string]any{}}}}, "existing Secret"},
+		"an OAuth client without auth.type oauth": {Spec{"auth": map[string]any{"type": "none", "authorizationServer": map[string]any{"clientCredentialsSecretRef": map[string]any{}}}}, "auth.type oauth"},
+		"an OAuth client in another namespace":    {Spec{"auth": map[string]any{"type": "oauth", "authorizationServer": map[string]any{"clientCredentialsSecretRef": map[string]any{"namespace": "other"}}}}, "namespace"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := FindNewSecret(tc.spec)
+			require.ErrorContains(t, err, tc.want)
+		})
 	}
-	require.Equal(t, []Reference{
-		{Type: CredentialAPIKey, Header: "Authorization", Secret: "key", Keys: []string{"token"}},
-		{Type: CredentialOAuthClient, Secret: "client", Keys: []string{"client-id", "client-secret"}},
-	}, References(spec))
-	require.True(t, NamesSecret(spec, "client"))
-	require.False(t, NamesSecret(spec, "elsewhere"), "a Secret of another namespace is not the connector's")
 }
 
-func TestCredentialValidate(t *testing.T) {
-	require.NoError(t, Credential{Type: CredentialAPIKey, Header: "X-API-Key"}.Validate())
-	require.ErrorContains(t, Credential{Type: CredentialAPIKey}.Validate(), "credential.header")
-	require.ErrorContains(t, Credential{Type: CredentialOAuthClient, Header: "X"}.Validate(), "credential.header is for type apiKey")
-	require.ErrorContains(t, Credential{Type: "password"}.Validate(), "credential.type")
-	require.ErrorContains(t, Credential{Type: CredentialOAuthClient, Secret: "Not_A_Name"}.Validate(), "no Secret name")
-	_, err := DecodeCredential([]byte(`{"type":"apiKey","value":"s3cr3t"}`))
-	require.ErrorContains(t, err, "unknown field")
-}
-
-func TestSecretStemLeavesRoomForCredentialAPIsSuffix(t *testing.T) {
-	require.Equal(t, "tenant-credential-connector-search", SecretStem("search"))
-	stem := SecretStem(strings.Repeat("a", 240) + "-b")
-	require.LessOrEqual(t, len(stem), maxStem)
-	require.False(t, strings.HasSuffix(stem, "-"))
+func TestGenerateNameEndsWithItsSeparator(t *testing.T) {
+	require.Equal(t, "tenant-credential-connector-search-", GenerateName("search"))
 }

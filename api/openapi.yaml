@@ -93,7 +93,6 @@ paths:
                   properties:
                     name: { type: string }
                     spec: { $ref: "#/components/schemas/Spec" }
-                    credential: { $ref: "#/components/schemas/CredentialRequest" }
                     requestId: { $ref: "#/components/schemas/RequestID" }
       responses:
         "201": { $ref: "#/components/responses/Result" }
@@ -134,18 +133,13 @@ paths:
                   required: [spec]
                   properties:
                     spec: { $ref: "#/components/schemas/Spec" }
-                    credential: { $ref: "#/components/schemas/CredentialRequest" }
                     requestId: { $ref: "#/components/schemas/RequestID" }
       responses:
         "200": { $ref: "#/components/responses/Result" }
         "202": { $ref: "#/components/responses/Pending" }
         default: { $ref: "#/components/responses/Error" }
     delete:
-      summary: Delete a connector
-      description: |
-        A Secret credential-api wrote for a connector
-        (`tenant-credential-connector-` names) that no other connector of the
-        namespace names is deleted with it, as you; any other Secret stays.
+      summary: Delete a connector; a Secret it names stays
       operationId: deleteConnector
       x-mcp-tool: delete_connector
       parameters:
@@ -215,7 +209,7 @@ components:
           schema: { $ref: "#/components/schemas/Result" }
     Pending:
       description: |
-        Nothing was written: a person enters the credential's value on
+        Nothing was written: a person enters the new key's value on
         credential-api's page, `credential.elicitation.url`, signed in as
         themselves. The same request, repeated once the value is saved, writes
         the connector.
@@ -259,50 +253,29 @@ components:
           type: string
           enum: [apply, commit]
           default: apply
-    CredentialRequest:
-      type: object
-      additionalProperties: false
-      required: [type]
-      description: |
-        A stored key, for a server that takes no per-person OAuth sign-in. Its
-        value is entered on credential-api's page, never sent here.
-      properties:
-        type:
-          type: string
-          enum: [apiKey, oauthClient]
-          description: |
-            apiKey: a value muster sends as `header` (`spec.headersFrom`).
-            oauthClient: a client registered at the authorization server, for
-            one without Client ID Metadata Documents or dynamic registration
-            (`spec.auth.authorizationServer.clientCredentialsSecretRef`); the
-            spec needs `auth.type: oauth` and `auth.authorizationServer`.
-        header: { type: string, description: apiKey's header }
-        secret:
-          type: string
-          description: |
-            An existing Secret of the connector's namespace (keys `api_key`, or
-            `client_id` and `client_secret`); nobody enters a value. Without it
-            a new Secret `tenant-credential-connector-<name>-<suffix>` is made.
-        rotate:
-          type: boolean
-          description: Enter a new value of the Secret the connector names (or of `secret`), for every connector naming it
     RequestID:
       type: string
       maxLength: 128
-      description: Any new value starts a new credential entry after one was cancelled or ended uncertain
+      description: Any new value starts a new key entry after one was cancelled or ended uncertain
     Spec:
       type: object
       description: |
         A muster MCPServer spec (muster's API types; the API server's CRD and
         admission policies validate it). Connector kinds: no authentication;
-        per-person OAuth sign-in (`auth.type: oauth`); a stored key
-        (`credential`); a reference to an existing Secret for an API-key header
-        (`headersFrom`), an OAuth client
+        per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from
+        a Secret: an API-key header (`headersFrom`), an OAuth client
         (`auth.authorizationServer.clientCredentialsSecretRef`) or token
-        exchange (`auth.tokenExchange.clientCredentialsSecretRef`). muster's
-        admission decides which Secrets you may name. A credential in a plain
-        `headers` value is refused. `approval` and `restartRequestedAt` are
-        refused here.
+        exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference
+        with a Secret name uses that Secret; muster's admission decides which
+        you may name. A `headersFrom` entry or an authorization server
+        `clientCredentialsSecretRef` without a name asks for a new key, one per
+        request: a person enters its value on credential-api's page (`202`),
+        and the repeated request writes the connector naming the new Secret,
+        `tenant-credential-connector-<name>-` and five generated characters.
+        A missing `valueFrom.key` reads `api_key`; a missing `clientIdKey` and
+        `clientSecretKey` read `client_id` and `client_secret` (RFC 6749). A
+        credential in a plain `headers` value is refused. `approval` and
+        `restartRequestedAt` are refused here.
       additionalProperties: true
       properties:
         type: { type: string, enum: [streamable-http, sse, stdio] }
@@ -351,22 +324,16 @@ components:
         dryRun: { type: boolean }
         connector: { $ref: "#/components/schemas/Connector" }
         deleted: { type: boolean }
-        deletedSecrets:
-          type: array
-          items: { type: string }
-          description: The Secrets a delete in mode apply deleted with the connector
         pending:
           type: boolean
-          description: Nothing was written; the write waits for a credential's value
+          description: Nothing was written; the write waits for the new key's value
         credential:
           type: object
-          required: [type, secret, state]
+          description: The new key of a write whose spec names a Secret reference without a name
           properties:
-            type: { type: string, enum: [apiKey, oauthClient] }
-            secret: { type: string }
-            state:
+            secretName:
               type: string
-              enum: [needed, pending, saved, committed, existing]
+              description: The new Secret's name, once its value is saved
             callbackURL:
               type: string
               description: The redirect URI an OAuth client registers at its authorization server

@@ -119,9 +119,6 @@ type Request struct {
 	// name: each lands as given in its secret file of the directory
 	// (layout.Encrypted), replacing the base's.
 	Secrets map[string][]byte
-	// RemoveSecrets are Secrets whose files of the directory go, where the
-	// base carries them.
-	RemoveSecrets []string
 }
 
 func (r Request) object() *unstructured.Unstructured {
@@ -195,9 +192,6 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		path := dir.ObjectFile("Secret", name)
 		write[path] = content
 		encrypted = append(encrypted, path)
-	}
-	for _, name := range req.RemoveSecrets {
-		remove = append(remove, dir.ObjectFile("Secret", name))
 	}
 	var opts []layout.Option
 	if len(encrypted) > 0 {

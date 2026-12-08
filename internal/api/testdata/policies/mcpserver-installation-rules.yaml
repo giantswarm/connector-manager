@@ -1,5 +1,5 @@
 # muster's mcpserver-installation-rules policy (helm/muster/templates/admission-mcpserver-installation-rules.yaml
-# of giantswarm/muster#2065), rendered for muster's namespace agent-platform with
+# of giantswarm/muster), rendered for muster's namespace agent-platform with
 # muster.mcpServerNamespaceSelector selecting the organization namespaces: the
 # admission check that keeps muster's identities out of organization connectors.
 apiVersion: admissionregistration.k8s.io/v1

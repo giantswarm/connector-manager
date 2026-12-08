@@ -54,10 +54,9 @@ const specDescription = "A muster MCPServer spec: type (streamable-http or sse),
 
 // specKinds are the connector kinds create and update take, in their
 // descriptions.
-const specKinds = "Kinds: no auth; per-person OAuth through muster (auth.type oauth), the default; a stored key (credential): an API key sent as a header, " +
-	"or an OAuth client registered out of band. A person enters a key on credential-api's page, never in a call: the call answers with the page " +
-	"(URL elicitation) and lands when repeated after the save. Admission decides which Secrets a spec may name. " +
-	"A credential in a plain header value is refused."
+const specKinds = "Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). " +
+	"A reference without a Secret name asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. " +
+	"Plain header credentials are refused. approval and restartRequestedAt are not written here."
 
 // Info is get_info's answer.
 type Info struct {
@@ -147,7 +146,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions("Create, change, suspend, restart and remove the connectors muster serves (muster MCPServers), as you: your Kubernetes permissions decide. "+
 			"Call get_info first for the namespaces you may use. A connector managed in git is changed with mode commit, which opens a pull request as you. "+
-			"Credentials are never sent as arguments: a person enters a key's value on credential-api's page, or a connector names an existing Secret."),
+			"Credentials are never sent as arguments: a connector names an existing Secret, or a Secret reference without a name has a person enter a new key on credential-api's page."),
 	)...)
 	t.credentials.server = s
 
@@ -174,7 +173,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.", specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
-		credentialArgs(),
+		requestIDArg(),
 		writeArgs(),
 		write(false, false),
 	), t.credentials.run(t.create))
@@ -184,14 +183,13 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			"The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
-		credentialArgs(),
+		requestIDArg(),
 		writeArgs(),
 		write(true, true),
 	), t.credentials.run(t.update))
 
 	s.AddTool(mcp.NewTool(ToolDeleteConnector,
-		tooldescmcpgo.Describe("Delete a connector, as you.",
-			"A Secret credential-api wrote for a connector (tenant-credential-connector-...) that no other connector of the namespace names is deleted with it, as you; any other Secret stays."),
+		tooldescmcpgo.Describe("Delete a connector, as you.", "A Secret the connector names stays."),
 		nameArg(), namespaceArg(),
 		writeArgs(),
 		write(true, true),
@@ -322,9 +320,6 @@ func writeWithSpec(req mcp.CallToolRequest) (service.Write, connector.Spec, erro
 	spec, ok := req.GetArguments()[argSpec].(map[string]any)
 	if !ok {
 		return w, nil, fmt.Errorf("%w: spec is required, a JSON object (a muster MCPServer spec)", apperr.ErrInvalid)
-	}
-	if w.Credential, err = credentialOf(req); err != nil {
-		return w, nil, err
 	}
 	return w, spec, nil
 }

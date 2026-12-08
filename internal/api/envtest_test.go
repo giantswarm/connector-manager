@@ -257,7 +257,7 @@ func TestEnvtestConnectors(t *testing.T) {
 			text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "other", "spec": withOther, "mode": mode})
 			require.True(t, isErr, text)
 			assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
-			assert.Contains(t, text, "may name only Secrets they may get", "the admission policy's own answer")
+			assert.Contains(t, text, "only when they may get it", "the admission policy's own answer")
 			h.assertAbsent(platformNS, "other")
 		}
 		assert.Empty(t, h.remote.PullRequests(), "no pull request for a refused reference")

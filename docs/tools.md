@@ -18,39 +18,12 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 ```text
 Create a connector: a muster MCPServer, written as you.
 
-Kinds: no auth; per-person OAuth through muster (auth.type oauth), the default; a stored key (credential): an API key sent as a header, or an OAuth client registered out of band. A person enters a key on credential-api's page, never in a call: the call answers with the page (URL elicitation) and lands when repeated after the save. Admission decides which Secrets a spec may name. A credential in a plain header value is refused.
+Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused. approval and restartRequestedAt are not written here.
 ```
 
 ```json
 {
   "properties": {
-    "credential": {
-      "additionalProperties": false,
-      "description": "A stored key: an apiKey header or an oauthClient (with the spec's auth.authorizationServer). Never pass a value",
-      "properties": {
-        "header": {
-          "description": "apiKey: the header, for example X-API-Key or Authorization",
-          "type": "string"
-        },
-        "rotate": {
-          "description": "Enter a new value of the Secret the connector names (or of secret), for every connector naming it",
-          "type": "boolean"
-        },
-        "secret": {
-          "description": "Name an existing Secret of the namespace instead of entering a value (keys api_key, or client_id and client_secret)",
-          "type": "string"
-        },
-        "type": {
-          "description": "apiKey: muster sends the value as a header. oauthClient: a client for an authorization server without CIMD or dynamic registration",
-          "enum": [
-            "apiKey",
-            "oauthClient"
-          ],
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "dryRun": {
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
@@ -72,7 +45,7 @@ Kinds: no auth; per-person OAuth through muster (auth.type oauth), the default; 
       "type": "string"
     },
     "requestId": {
-      "description": "Any new value starts a new credential entry after one was cancelled; the call repeated after a save keeps the same arguments",
+      "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
       "type": "string"
     },
     "spec": {
@@ -95,7 +68,7 @@ Kinds: no auth; per-person OAuth through muster (auth.type oauth), the default; 
 ```text
 Delete a connector, as you.
 
-A Secret credential-api wrote for a connector (tenant-credential-connector-...) that no other connector of the namespace names is deleted with it, as you; any other Secret stays.
+A Secret the connector names stays.
 ```
 
 ```json
@@ -277,39 +250,12 @@ muster disconnects a suspended connector.
 ```text
 Replace a connector's spec, as you.
 
-The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. Kinds: no auth; per-person OAuth through muster (auth.type oauth), the default; a stored key (credential): an API key sent as a header, or an OAuth client registered out of band. A person enters a key on credential-api's page, never in a call: the call answers with the page (URL elicitation) and lands when repeated after the save. Admission decides which Secrets a spec may name. A credential in a plain header value is refused.
+The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused. approval and restartRequestedAt are not written here.
 ```
 
 ```json
 {
   "properties": {
-    "credential": {
-      "additionalProperties": false,
-      "description": "A stored key: an apiKey header or an oauthClient (with the spec's auth.authorizationServer). Never pass a value",
-      "properties": {
-        "header": {
-          "description": "apiKey: the header, for example X-API-Key or Authorization",
-          "type": "string"
-        },
-        "rotate": {
-          "description": "Enter a new value of the Secret the connector names (or of secret), for every connector naming it",
-          "type": "boolean"
-        },
-        "secret": {
-          "description": "Name an existing Secret of the namespace instead of entering a value (keys api_key, or client_id and client_secret)",
-          "type": "string"
-        },
-        "type": {
-          "description": "apiKey: muster sends the value as a header. oauthClient: a client for an authorization server without CIMD or dynamic registration",
-          "enum": [
-            "apiKey",
-            "oauthClient"
-          ],
-          "type": "string"
-        }
-      },
-      "type": "object"
-    },
     "dryRun": {
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
@@ -331,7 +277,7 @@ The approval settings, the suspension and the restart request keep their stored 
       "type": "string"
     },
     "requestId": {
-      "description": "Any new value starts a new credential entry after one was cancelled; the call repeated after a save keeps the same arguments",
+      "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
       "type": "string"
     },
     "spec": {

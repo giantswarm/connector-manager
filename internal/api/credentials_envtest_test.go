@@ -24,14 +24,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/giantswarm/connector-manager/internal/connector"
 	"github.com/giantswarm/connector-manager/internal/service"
 )
 
 // The fake credential-api's page origin and the suffix it gives new Secrets.
 const (
 	pageOrigin   = "https://credentials.example.test"
-	secretSuffix = "-x7k2q"
+	secretSuffix = "x7k2q"
 	managerToken = "manager-token" // #nosec G101 -- a test token
 	musterURL    = "https://muster.example.test"
 )
@@ -96,7 +95,7 @@ func (f *fakeCredentialAPI) open(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := fmt.Sprintf("op-%d", len(f.ops)+1)
-	op := &fakeOperation{request: request, status: client.Status{ID: id, State: client.StatePending, Mode: request.Mode, ExpiresAt: time.Now().Add(15 * time.Minute), URL: pageOrigin + "/credentials/" + id}}
+	op := &fakeOperation{request: request, status: client.Status{ID: id, Mode: request.Mode, ExpiresAt: time.Now().Add(15 * time.Minute), URL: pageOrigin + "/credentials/" + id}}
 	f.ops[id] = op
 	f.order = append(f.order, id)
 	writeFake(w, http.StatusCreated, op.status)
@@ -142,10 +141,8 @@ func (f *fakeCredentialAPI) save(t *testing.T, user, id string, opts saveOptions
 	defer f.mu.Unlock()
 	op := f.ops[id]
 	require.NotNil(t, op)
-	name := op.request.Secret
-	if op.request.Verb == client.VerbCreate {
-		name += secretSuffix
-	}
+	require.Equal(t, client.VerbCreate, op.request.Verb, "connector-manager only creates Secrets")
+	name := op.request.GenerateName + secretSuffix
 	data := map[string][]byte{}
 	for key := range op.request.Fields.Properties {
 		data[key] = []byte("value-" + key + "-" + id)
@@ -153,13 +150,7 @@ func (f *fakeCredentialAPI) save(t *testing.T, user, id string, opts saveOptions
 	if op.request.Mode == client.ModeApply {
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: op.request.Namespace,
 			Annotations: map[string]string{"credential.giantswarm.io/operation": id}}, Type: corev1.SecretTypeOpaque, Data: data}
-		secrets := f.h.clients.users[user].Clientset.CoreV1().Secrets(op.request.Namespace)
-		var err error
-		if op.request.Verb == client.VerbCreate {
-			_, err = secrets.Create(f.h.ctx, secret, metav1.CreateOptions{})
-		} else {
-			_, err = secrets.Update(f.h.ctx, secret, metav1.UpdateOptions{})
-		}
+		_, err := f.h.clients.users[user].Clientset.CoreV1().Secrets(op.request.Namespace).Create(f.h.ctx, secret, metav1.CreateOptions{})
 		require.NoError(t, err, "the person's write of Secret %s", name)
 	} else {
 		namespace := op.request.Namespace
@@ -170,7 +161,12 @@ func (f *fakeCredentialAPI) save(t *testing.T, user, id string, opts saveOptions
 		require.NoError(t, err)
 		op.status.File = string(file)
 	}
-	op.status.State, op.status.Secret = client.StateComplete, name
+	now := time.Now()
+	op.status.Name = name
+	op.status.Conditions = []client.Condition{
+		{Type: client.ConditionApproved, Status: client.ConditionTrue, Reason: client.ReasonConfirmedByPerson, LastTransitionTime: now},
+		{Type: client.ConditionComplete, Status: client.ConditionTrue, Reason: client.ReasonSaved, LastTransitionTime: now},
+	}
 	return name
 }
 
@@ -180,14 +176,24 @@ func writeFake(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func oauthSpec() map[string]any {
+// oauthClientSpec is a connector whose OAuth client's Secret names no
+// Secret: a person enters a new client.
+func oauthClientSpec() map[string]any {
 	spec := plainSpec()
-	spec["auth"] = map[string]any{"type": "oauth", "authorizationServer": map[string]any{"issuer": "https://auth.example.com"}}
+	spec["auth"] = map[string]any{"type": "oauth", "authorizationServer": map[string]any{"issuer": "https://auth.example.com", "clientCredentialsSecretRef": map[string]any{}}}
 	return spec
 }
 
-func apiKey(header string) map[string]any {
-	return map[string]any{"type": connector.CredentialAPIKey, "header": header}
+// apiKeySpec is a connector that sends header from secret; an empty secret
+// asks for a new key.
+func apiKeySpec(header, secret string) map[string]any {
+	spec := plainSpec()
+	valueFrom := map[string]any{"type": "Secret"}
+	if secret != "" {
+		valueFrom["name"], valueFrom["key"] = secret, "api_key"
+	}
+	spec["headersFrom"] = []any{map[string]any{"name": header, "valueFrom": valueFrom}}
+	return spec
 }
 
 func (h *harness) result(text string) service.Result {
@@ -215,7 +221,7 @@ func nested(t *testing.T, obj *unstructured.Unstructured, fields ...string) any 
 	return v
 }
 
-// TestEnvtestCredentials is a connector's stored key at the tool seam: the
+// TestEnvtestCredentials is a connector's new key at the tool seam: the
 // value entered on credential-api's page (a fake of its manager API), the
 // Secret written by the person, the connector naming it.
 func TestEnvtestCredentials(t *testing.T) {
@@ -224,10 +230,10 @@ func TestEnvtestCredentials(t *testing.T) {
 	}
 	h := newHarness(t)
 	api := newFakeCredentialAPI(t, h)
-	const searchSecret = "tenant-credential-connector-search" + secretSuffix // #nosec G101 -- a Secret's name
+	const searchSecret = "tenant-credential-connector-search-" + secretSuffix // #nosec G101 -- a Secret's name
 
 	t.Run("an API key connector: a new key in mode apply lands once the person saved it", func(t *testing.T) {
-		args := map[string]any{"name": "search", "namespace": orgNS, "spec": plainSpec(), "credential": apiKey("X-API-Key")}
+		args := map[string]any{"name": "search", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
 		text, isErr := h.tool("orgadmin", ToolCreateConnector, args)
 		require.True(t, isErr, text)
 		op := api.latest(t)
@@ -236,7 +242,7 @@ func TestEnvtestCredentials(t *testing.T) {
 		assert.Contains(t, text, "Dev Portal")
 		assert.Equal(t, client.Request{ // #nosec G101 -- a Secret's name, no value
 			RequestID: op.request.RequestID, Person: client.Person{Issuer: "https://dex.example.test", Subject: "orgadmin"},
-			Namespace: orgNS, Secret: "tenant-credential-connector-search", Mode: client.ModeApply, Verb: client.VerbCreate,
+			Namespace: orgNS, GenerateName: "tenant-credential-connector-search-", Mode: client.ModeApply, Verb: client.VerbCreate,
 			Fields: client.Fields{Type: "object", Required: []string{"api_key"}, Properties: map[string]client.Field{
 				"api_key": {Type: "string", Title: "API key", WriteOnly: true, MinLength: 1, Description: op.request.Fields.Properties["api_key"].Description},
 			}},
@@ -254,15 +260,15 @@ func TestEnvtestCredentials(t *testing.T) {
 		require.False(t, isErr, text)
 		res := h.result(text)
 		require.NotNil(t, res.Credential)
-		assert.Equal(t, service.CredentialSaved, res.Credential.State)
-		assert.Equal(t, searchSecret, res.Credential.Secret)
+		assert.Equal(t, searchSecret, res.Credential.SecretName)
+		assert.Nil(t, res.Credential.Elicitation)
 		assert.NotContains(t, text, "value-api_key")
 		assert.Equal(t, []any{map[string]any{"name": "X-API-Key", "valueFrom": map[string]any{"type": "Secret", "name": searchSecret, "key": "api_key"}}},
 			nested(t, h.get(orgNS, "search"), "spec", "headersFrom"))
 	})
 
 	t.Run("an API key connector: a new key in mode commit lands in one pull request with the connector", func(t *testing.T) {
-		args := map[string]any{"name": "wiki", "namespace": gitOrgNS, "spec": plainSpec(), "credential": apiKey("Authorization"), "mode": service.ModeCommit}
+		args := map[string]any{"name": "wiki", "namespace": gitOrgNS, "spec": apiKeySpec("Authorization", ""), "mode": service.ModeCommit}
 		before := len(h.remote.PullRequests())
 		_, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.True(t, isErr)
@@ -275,7 +281,7 @@ func TestEnvtestCredentials(t *testing.T) {
 		text, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.False(t, isErr, text)
 		res := h.result(text)
-		assert.Equal(t, service.CredentialCommitted, res.Credential.State)
+		assert.Equal(t, name, res.Credential.SecretName)
 		require.NotNil(t, res.Commit)
 		assert.NotEmpty(t, res.Commit.PullRequest)
 		assert.Contains(t, h.prFile(gitopsRepo, "platform/connector-manager/org-git.wiki.yaml"), "name: "+name)
@@ -289,7 +295,7 @@ func TestEnvtestCredentials(t *testing.T) {
 	})
 
 	t.Run("an OAuth client connector: a new client in mode apply, with muster's callback URL to register", func(t *testing.T) {
-		args := map[string]any{"name": "tracker", "namespace": orgNS, "spec": oauthSpec(), "credential": map[string]any{"type": connector.CredentialOAuthClient}}
+		args := map[string]any{"name": "tracker", "namespace": orgNS, "spec": oauthClientSpec()}
 		callback := musterURL + "/oauth/ns/" + orgNS + "/callback"
 		text, isErr := h.tool("orgadmin", ToolCreateConnector, args)
 		require.True(t, isErr, text)
@@ -309,7 +315,7 @@ func TestEnvtestCredentials(t *testing.T) {
 	})
 
 	t.Run("an OAuth client connector: a new client in mode commit", func(t *testing.T) {
-		args := map[string]any{"name": "tickets", "namespace": gitOrgNS, "spec": oauthSpec(), "credential": map[string]any{"type": connector.CredentialOAuthClient}, "mode": service.ModeCommit}
+		args := map[string]any{"name": "tickets", "namespace": gitOrgNS, "spec": oauthClientSpec(), "mode": service.ModeCommit}
 		text, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.True(t, isErr)
 		assert.Contains(t, text, musterURL+"/oauth/ns/"+gitOrgNS+"/callback")
@@ -329,50 +335,37 @@ func TestEnvtestCredentials(t *testing.T) {
 		_, err := h.typed.CoreV1().Secrets(orgNS).Create(h.ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shared-key"}, StringData: map[string]string{"api_key": "x"}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		before := api.count()
-		credential := apiKey("Authorization")
-		credential["secret"] = "shared-key"
-		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "reuse", "namespace": orgNS, "spec": plainSpec(), "credential": credential})
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "reuse", "namespace": orgNS, "spec": apiKeySpec("Authorization", "shared-key")})
 		require.False(t, isErr, text)
-		assert.Equal(t, service.CredentialExisting, h.result(text).Credential.State)
+		assert.Nil(t, h.result(text).Credential)
 		assert.Equal(t, before, api.count(), "nobody enters a value")
 		assert.Equal(t, "shared-key", nested(t, h.get(orgNS, "reuse"), "spec", "headersFrom").([]any)[0].(map[string]any)["valueFrom"].(map[string]any)["name"])
 
-		credential["secret"] = "no-such-key"
-		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "missing", "namespace": orgNS, "spec": plainSpec(), "credential": credential})
-		require.True(t, isErr)
-		assert.True(t, strings.HasPrefix(text, "invalid_request: Secret no-such-key does not exist"), text)
-
-		credential["secret"] = searchSecret
-		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "search-2", "namespace": orgNS, "spec": plainSpec(), "credential": credential})
+		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", searchSecret)})
 		require.False(t, isErr, text)
+		assert.Equal(t, before, api.count())
 	})
 
-	t.Run("a rotation enters a new value of the Secret every connector naming it sends", func(t *testing.T) {
-		before := h.secretData(orgNS, searchSecret)
-		credential := apiKey("X-API-Key")
-		credential["rotate"] = true
-		args := map[string]any{"name": "search", "namespace": orgNS, "spec": plainSpec(), "credential": credential}
+	t.Run("an update with a reference without a name enters a new key; the Secret it named stays", func(t *testing.T) {
+		args := map[string]any{"name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
 		_, isErr := h.tool("orgadmin", ToolUpdateConnector, args)
 		require.True(t, isErr)
 		op := api.latest(t)
-		assert.Equal(t, client.VerbUpdate, op.request.Verb)
-		assert.Equal(t, searchSecret, op.request.Secret)
-		assert.Equal(t, []client.Consumer{{Kind: "MCPServer", Name: "search"}, {Kind: "MCPServer", Name: "search-2"}}, op.request.Consumers)
-		assert.Equal(t, []string{"api_key"}, op.request.Fields.Required)
+		assert.Equal(t, client.VerbCreate, op.request.Verb)
+		assert.Equal(t, "tenant-credential-connector-search-2-", op.request.GenerateName)
+		assert.Equal(t, []client.Consumer{{Kind: "MCPServer", Name: "search-2"}}, op.request.Consumers)
 
-		api.save(t, "orgadmin", op.status.ID, saveOptions{})
+		name := api.save(t, "orgadmin", op.status.ID, saveOptions{})
 		text, isErr := h.tool("orgadmin", ToolUpdateConnector, args)
 		require.False(t, isErr, text)
-		res := h.result(text)
-		assert.Equal(t, service.CredentialSaved, res.Credential.State)
-		assert.Contains(t, res.Credential.Next, "every connector naming it sends the new value")
-		assert.NotEqual(t, before, h.secretData(orgNS, searchSecret))
-		assert.Equal(t, searchSecret, nested(t, h.get(orgNS, "search"), "spec", "headersFrom").([]any)[0].(map[string]any)["valueFrom"].(map[string]any)["name"])
+		assert.Equal(t, name, h.result(text).Credential.SecretName)
+		assert.Equal(t, name, nested(t, h.get(orgNS, "search-2"), "spec", "headersFrom").([]any)[0].(map[string]any)["valueFrom"].(map[string]any)["name"])
+		assert.True(t, h.secretExists(orgNS, searchSecret), "connector search still names it")
 	})
 
 	t.Run("an editor who may not write Secrets is refused by the dry run, before any page opens", func(t *testing.T) {
 		before := api.count()
-		text, isErr := h.tool("orgeditor", ToolCreateConnector, map[string]any{"name": "sneaky", "namespace": orgNS, "spec": plainSpec(), "credential": apiKey("X-API-Key")})
+		text, isErr := h.tool("orgeditor", ToolCreateConnector, map[string]any{"name": "sneaky", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")})
 		require.True(t, isErr)
 		assert.Equal(t, "forbidden: entering the API key of header X-API-Key needs an organization admin: you may not create Secrets in namespace org-acme, so no page was opened and nothing was written", text)
 		assert.Equal(t, before, api.count())
@@ -381,15 +374,18 @@ func TestEnvtestCredentials(t *testing.T) {
 
 	t.Run("a dry run checks the Secret's write and the connector's, and opens no page", func(t *testing.T) {
 		before := api.count()
-		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "dry", "namespace": orgNS, "spec": plainSpec(), "credential": apiKey("X-API-Key"), "dryRun": true})
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "dry", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", ""), "dryRun": true})
 		require.False(t, isErr, text)
-		assert.Equal(t, service.CredentialNeeded, h.result(text).Credential.State)
+		res := h.result(text)
+		require.NotNil(t, res.Credential)
+		assert.True(t, res.DryRun)
+		assert.Nil(t, res.Credential.Elicitation)
 		assert.Equal(t, before, api.count())
 		h.assertAbsent(orgNS, "dry")
 	})
 
 	t.Run("an encrypted file whose metadata does not match its operation is refused", func(t *testing.T) {
-		args := map[string]any{"name": "mismatch", "namespace": gitOrgNS, "spec": plainSpec(), "credential": apiKey("X-API-Key"), "mode": service.ModeCommit}
+		args := map[string]any{"name": "mismatch", "namespace": gitOrgNS, "spec": apiKeySpec("X-API-Key", ""), "mode": service.ModeCommit}
 		_, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.True(t, isErr)
 		op := api.latest(t)
@@ -401,25 +397,13 @@ func TestEnvtestCredentials(t *testing.T) {
 		assert.Len(t, h.remote.PullRequests(), before)
 	})
 
-	t.Run("a delete keeps a Secret another connector names and deletes it with the last", func(t *testing.T) {
-		text, isErr := h.tool("orgadmin", ToolDeleteConnector, map[string]any{"name": "search", "namespace": orgNS})
-		require.False(t, isErr, text)
-		assert.Empty(t, h.result(text).DeletedSecrets)
-		assert.True(t, h.secretExists(orgNS, searchSecret), "search-2 still names it")
-
-		text, isErr = h.tool("orgadmin", ToolDeleteConnector, map[string]any{"name": "search-2", "namespace": orgNS, "dryRun": true})
-		require.False(t, isErr, text)
-		assert.Equal(t, []string{searchSecret}, h.result(text).DeletedSecrets)
-		assert.True(t, h.secretExists(orgNS, searchSecret), "a dry run deletes nothing")
-
-		text, isErr = h.tool("orgadmin", ToolDeleteConnector, map[string]any{"name": "search-2", "namespace": orgNS})
-		require.False(t, isErr, text)
-		assert.Equal(t, []string{searchSecret}, h.result(text).DeletedSecrets)
-		assert.False(t, h.secretExists(orgNS, searchSecret))
-
-		text, isErr = h.tool("orgadmin", ToolDeleteConnector, map[string]any{"name": "reuse", "namespace": orgNS})
-		require.False(t, isErr, text)
-		assert.True(t, h.secretExists(orgNS, "shared-key"), "a Secret credential-api did not write for a connector stays")
+	t.Run("deleting a connector leaves the Secrets it names", func(t *testing.T) {
+		for _, name := range []string{"search", "reuse"} {
+			text, isErr := h.tool("orgadmin", ToolDeleteConnector, map[string]any{"name": name, "namespace": orgNS})
+			require.False(t, isErr, text)
+		}
+		assert.True(t, h.secretExists(orgNS, searchSecret))
+		assert.True(t, h.secretExists(orgNS, "shared-key"))
 	})
 
 	t.Run("organization connectors still cannot use muster's identities", func(t *testing.T) {
@@ -464,7 +448,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 	h := newHarness(t)
 	api := newFakeCredentialAPI(t, h)
 	args := func(name string) map[string]any {
-		return map[string]any{"name": name, "namespace": orgNS, "spec": plainSpec(), "credential": apiKey("X-API-Key")}
+		return map[string]any{"name": name, "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
 	}
 
 	t.Run("2026-07-28: an input request of the tool result; a declined one writes nothing", func(t *testing.T) {
@@ -539,13 +523,6 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		assert.NotContains(t, string(raw), api.latest(t).status.ID)
 		h.assertAbsent(orgNS, "plain")
 	})
-}
-
-func (h *harness) secretData(ns, name string) map[string][]byte {
-	h.t.Helper()
-	secret, err := h.typed.CoreV1().Secrets(ns).Get(h.ctx, name, metav1.GetOptions{})
-	require.NoError(h.t, err)
-	return secret.Data
 }
 
 // rawCall sends one JSON-RPC message and answers the whole response.

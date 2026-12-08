@@ -68,10 +68,8 @@ type writeRequest struct {
 	Mode      string          `json:"mode,omitempty"`
 	// Suspended is suspend's: true (the default) suspends, false resumes.
 	Suspended *bool `json:"suspended,omitempty"`
-	// Credential is create's and update's stored key.
-	Credential json.RawMessage `json:"credential,omitempty"`
-	// RequestID starts a new credential entry after one was cancelled or
-	// ended uncertain.
+	// RequestID is create's and update's: it starts a new key entry after one
+	// was cancelled or ended uncertain.
 	RequestID string `json:"requestId,omitempty"`
 }
 
@@ -79,19 +77,14 @@ func (r writeRequest) write(name string) service.Write {
 	return service.Write{Namespace: r.Namespace, Name: name, Mode: r.Mode, DryRun: r.DryRun}
 }
 
-// credentialWrite is the write of create and update, its credential
-// included, with the credential operation it may open bound to the person,
-// the OAuth client, the route and the body.
+// credentialWrite is the write of create and update, with the credential
+// operation it may open bound to the person, the OAuth client, the route and
+// the body.
 func (r writeRequest) credentialWrite(ctx context.Context, name, route string, body []byte) (context.Context, service.Write, error) {
 	w := r.write(name)
-	credential, err := connector.DecodeCredential(r.Credential)
-	if err != nil {
-		return ctx, w, err
-	}
 	if len(r.RequestID) > 128 {
 		return ctx, w, fmt.Errorf("%w: requestId must be at most 128 characters", apperr.ErrInvalid)
 	}
-	w.Credential = credential
 	clientID := ""
 	if user, ok := handler.UserInfoFromContext(ctx); ok && user != nil {
 		clientID = user.ClientID
@@ -222,11 +215,11 @@ func (h *REST) restart(w http.ResponseWriter, r *http.Request) {
 }
 
 // decode reads a write's JSON body; an empty body is an empty request. A
-// credential is create's and update's only.
+// requestId is create's and update's only.
 func (h *REST) decode(w http.ResponseWriter, r *http.Request) (writeRequest, bool) {
 	req, _, ok := h.decodeBody(w, r)
-	if ok && (len(req.Credential) > 0 || req.RequestID != "") {
-		h.writeError(w, fmt.Errorf("%w: only create and update take a credential", apperr.ErrInvalid))
+	if ok && req.RequestID != "" {
+		h.writeError(w, fmt.Errorf("%w: only create and update take a requestId", apperr.ErrInvalid))
 		return req, false
 	}
 	return req, ok
