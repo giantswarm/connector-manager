@@ -80,6 +80,8 @@ paths:
     post:
       summary: Create a connector
       operationId: createConnector
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       x-mcp-tool: create_connector
       requestBody:
         required: true
@@ -93,7 +95,6 @@ paths:
                   properties:
                     name: { type: string }
                     spec: { $ref: "#/components/schemas/Spec" }
-                    requestId: { $ref: "#/components/schemas/RequestID" }
       responses:
         "201": { $ref: "#/components/responses/Result" }
         "200": { $ref: "#/components/responses/Result" }
@@ -121,6 +122,8 @@ paths:
         The approval settings, `suspended` and `restartRequestedAt` keep their
         stored values; a header sent as `(hidden)` keeps its stored value.
       operationId: updateConnector
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
       x-mcp-tool: update_connector
       requestBody:
         required: true
@@ -133,7 +136,6 @@ paths:
                   required: [spec]
                   properties:
                     spec: { $ref: "#/components/schemas/Spec" }
-                    requestId: { $ref: "#/components/schemas/RequestID" }
       responses:
         "200": { $ref: "#/components/responses/Result" }
         "202": { $ref: "#/components/responses/Pending" }
@@ -201,6 +203,14 @@ components:
       in: path
       required: true
       schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      description: |
+        draft-ietf-httpapi-idempotency-key-header: the request repeated with the
+        same key and body finds the same key entry; a new key starts a new entry
+        after one was cancelled or ended uncertain.
+      schema: { type: string, maxLength: 128 }
   responses:
     Result:
       description: The write's answer
@@ -253,10 +263,6 @@ components:
           type: string
           enum: [apply, commit]
           default: apply
-    RequestID:
-      type: string
-      maxLength: 128
-      description: Any new value starts a new key entry after one was cancelled or ended uncertain
     Spec:
       type: object
       description: |

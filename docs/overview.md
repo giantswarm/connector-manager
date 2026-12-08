@@ -77,7 +77,7 @@ the API server fills in. A value is entered only on credential-api's page, never
    names for the Secret's file, `<directory>/<secret>-secret.enc.yaml`.
 
 `dryRun` runs step 1 and opens no page. A cancelled operation (`Denied`) or one whose outcome is
-uncertain is answered with `conflict`; a new `requestId` starts over.
+uncertain is answered with `conflict`; a new idempotency key starts over: the `idempotencyKey` argument, or the `Idempotency-Key` header of the REST API.
 
 For an OAuth client, the answer (`credential.redirectURI`) and the page name the redirect URI
 (RFC 6749 section 3.1.2) to register with the client:

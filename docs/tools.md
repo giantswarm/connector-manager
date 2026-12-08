@@ -28,6 +28,11 @@ Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key:
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
     },
+    "idempotencyKey": {
+      "description": "Idempotency key: the call repeated with the same key and arguments finds the same key entry; a new key starts a new entry after one was cancelled",
+      "maxLength": 128,
+      "type": "string"
+    },
     "mode": {
       "description": "apply (default): write live as you. commit: check as you, then open a pull request as you where Flux applies it from",
       "enum": [
@@ -42,10 +47,6 @@ Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key:
     },
     "namespace": {
       "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
-      "type": "string"
-    },
-    "requestId": {
-      "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
       "type": "string"
     },
     "spec": {
@@ -260,6 +261,11 @@ The approval settings, the suspension and the restart request keep their stored 
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
     },
+    "idempotencyKey": {
+      "description": "Idempotency key: the call repeated with the same key and arguments finds the same key entry; a new key starts a new entry after one was cancelled",
+      "maxLength": 128,
+      "type": "string"
+    },
     "mode": {
       "description": "apply (default): write live as you. commit: check as you, then open a pull request as you where Flux applies it from",
       "enum": [
@@ -274,10 +280,6 @@ The approval settings, the suspension and the restart request keep their stored 
     },
     "namespace": {
       "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
-      "type": "string"
-    },
-    "requestId": {
-      "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
       "type": "string"
     },
     "spec": {

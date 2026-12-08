@@ -68,28 +68,36 @@ type writeRequest struct {
 	Mode      string          `json:"mode,omitempty"`
 	// Suspended is suspend's: true (the default) suspends, false resumes.
 	Suspended *bool `json:"suspended,omitempty"`
-	// RequestID is create's and update's: it starts a new key entry after one
-	// was cancelled or ended uncertain.
-	RequestID string `json:"requestId,omitempty"`
 }
+
+// headerIdempotencyKey is the HTTP Idempotency-Key header
+// (draft-ietf-httpapi-idempotency-key-header) of create and update: the
+// repeated request with the same key and body finds the same credential
+// operation, and a new key starts a new one after one was cancelled or ended
+// uncertain.
+const headerIdempotencyKey = "Idempotency-Key"
 
 func (r writeRequest) write(name string) service.Write {
 	return service.Write{Namespace: r.Namespace, Name: name, Mode: r.Mode, DryRun: r.DryRun}
 }
 
 // credentialWrite is the write of create and update, with the credential
-// operation it may open bound to the person, the OAuth client, the route and
-// the body.
-func (r writeRequest) credentialWrite(ctx context.Context, name, route string, body []byte) (context.Context, service.Write, error) {
+// operation it may open bound to the person, the OAuth client, the route, the
+// body and the Idempotency-Key header.
+func (r writeRequest) credentialWrite(ctx context.Context, name, route string, body []byte, idempotencyKey string) (context.Context, service.Write, error) {
 	w := r.write(name)
-	if len(r.RequestID) > 128 {
-		return ctx, w, fmt.Errorf("%w: requestId must be at most 128 characters", apperr.ErrInvalid)
+	if len(idempotencyKey) > maxIdempotencyKeyLength {
+		return ctx, w, fmt.Errorf("%w: %s must be at most %d characters", apperr.ErrInvalid, headerIdempotencyKey, maxIdempotencyKeyLength)
 	}
 	clientID := ""
 	if user, ok := handler.UserInfoFromContext(ctx); ok && user != nil {
 		clientID = user.ClientID
 	}
-	return service.ContextWithRequest(ctx, route, string(body), clientID), w, nil
+	bound, err := json.Marshal([]string{string(body), idempotencyKey})
+	if err != nil {
+		return ctx, w, fmt.Errorf("%w: the request cannot be bound to a credential operation", apperr.ErrInvalid)
+	}
+	return service.ContextWithRequest(ctx, route, string(bound), clientID), w, nil
 }
 
 func (r writeRequest) spec() (connector.Spec, error) {
@@ -152,7 +160,7 @@ func (h *REST) create(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	ctx, write, err := req.credentialWrite(r.Context(), req.Name, ToolCreateConnector, body)
+	ctx, write, err := req.credentialWrite(r.Context(), req.Name, ToolCreateConnector, body, r.Header.Get(headerIdempotencyKey))
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -172,7 +180,7 @@ func (h *REST) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue(argName)
-	ctx, write, err := req.credentialWrite(r.Context(), name, ToolUpdateConnector+"/"+name, body)
+	ctx, write, err := req.credentialWrite(r.Context(), name, ToolUpdateConnector+"/"+name, body, r.Header.Get(headerIdempotencyKey))
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -214,14 +222,9 @@ func (h *REST) restart(w http.ResponseWriter, r *http.Request) {
 	h.writeResult(w, res, err, http.StatusOK)
 }
 
-// decode reads a write's JSON body; an empty body is an empty request. A
-// requestId is create's and update's only.
+// decode reads a write's JSON body; an empty body is an empty request.
 func (h *REST) decode(w http.ResponseWriter, r *http.Request) (writeRequest, bool) {
 	req, _, ok := h.decodeBody(w, r)
-	if ok && req.RequestID != "" {
-		h.writeError(w, fmt.Errorf("%w: only create and update take a requestId", apperr.ErrInvalid))
-		return req, false
-	}
 	return req, ok
 }
 

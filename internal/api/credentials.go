@@ -15,9 +15,15 @@ import (
 	"github.com/giantswarm/connector-manager/internal/service"
 )
 
-// argRequestID starts a new credential operation after one was cancelled or
-// ended uncertain.
-const argRequestID = "requestId"
+// argIdempotencyKey is the idempotency key of create_connector and
+// update_connector, named as the HTTP Idempotency-Key header
+// (draft-ietf-httpapi-idempotency-key-header): the repeated call with the
+// same key and arguments finds the same credential operation, and a new key
+// starts a new one after one was cancelled or ended uncertain.
+const argIdempotencyKey = "idempotencyKey"
+
+// maxIdempotencyKeyLength bounds an idempotency key.
+const maxIdempotencyKeyLength = 128
 
 // credentialInputPrefix starts the key of a credential's input request.
 const credentialInputPrefix = "credential_" // #nosec G101 -- an input request key prefix, not a credential
@@ -27,10 +33,11 @@ const credentialInputPrefix = "credential_" // #nosec G101 -- an input request k
 // lifetime.
 const credentialWatchTimeout = 15 * time.Minute
 
-// requestIDArg is the requestId argument of create_connector and
+// idempotencyKeyArg is the idempotencyKey argument of create_connector and
 // update_connector.
-func requestIDArg() mcp.ToolOption {
-	return mcp.WithString(argRequestID, mcp.Description("Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments"))
+func idempotencyKeyArg() mcp.ToolOption {
+	return mcp.WithString(argIdempotencyKey, mcp.MaxLength(maxIdempotencyKeyLength),
+		mcp.Description("Idempotency key: the call repeated with the same key and arguments finds the same key entry; a new key starts a new entry after one was cancelled"))
 }
 
 // credentialTools answers the writes that may need a person to enter a
@@ -56,10 +63,10 @@ type credentialTools struct {
 // the call once the value is saved, and the write lands.
 func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*service.Result, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if value, present := req.GetArguments()[argRequestID]; present {
-			requestID, valid := value.(string)
-			if !valid || requestID == "" || len(requestID) > 128 {
-				return errResult(fmt.Errorf("%w: requestId must be a string of 1 to 128 characters", apperr.ErrInvalid)), nil
+		if value, present := req.GetArguments()[argIdempotencyKey]; present {
+			key, valid := value.(string)
+			if !valid || key == "" || len(key) > maxIdempotencyKeyLength {
+				return errResult(fmt.Errorf("%w: idempotencyKey must be a string of 1 to %d characters", apperr.ErrInvalid, maxIdempotencyKeyLength)), nil
 			}
 		}
 		arguments, err := json.Marshal(req.GetArguments())

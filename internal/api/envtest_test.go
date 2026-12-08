@@ -946,6 +946,12 @@ func (h *harness) tool(user, name string, args map[string]any) (string, bool) {
 // call sends a REST request as user.
 func (h *harness) call(user, method, path string, body any) (int, []byte) {
 	h.t.Helper()
+	return h.callWithHeader(user, method, path, body, nil)
+}
+
+// callWithHeader sends a REST request as user with header.
+func (h *harness) callWithHeader(user, method, path string, body any, header http.Header) (int, []byte) {
+	h.t.Helper()
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -953,6 +959,9 @@ func (h *harness) call(user, method, path string, body any) (int, []byte) {
 		reader = bytes.NewReader(raw)
 	}
 	req := httptest.NewRequestWithContext(h.as(user), method, path, reader)
+	for name, values := range header {
+		req.Header[name] = values
+	}
 	rec := httptest.NewRecorder()
 	h.rest.ServeHTTP(rec, req)
 	return rec.Code, rec.Body.Bytes()

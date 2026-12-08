@@ -173,7 +173,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.", specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
-		requestIDArg(),
+		idempotencyKeyArg(),
 		writeArgs(),
 		write(false, false),
 	), t.credentials.run(t.create))
@@ -183,7 +183,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			"The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
-		requestIDArg(),
+		idempotencyKeyArg(),
 		writeArgs(),
 		write(true, true),
 	), t.credentials.run(t.update))

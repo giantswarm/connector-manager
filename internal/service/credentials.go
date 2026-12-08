@@ -148,9 +148,9 @@ func (s *Service) landNewSecret(ctx context.Context, caller *kube.Clients, w Wri
 	switch {
 	case isTrue(status, client.ConditionComplete):
 	case isTrue(status, client.ConditionDenied):
-		return nil, nil, fmt.Errorf("%w: entering %s was cancelled; nothing was written. Call again with another requestId to start over", apperr.ErrConflict, valueWords(*ref))
+		return nil, nil, fmt.Errorf("%w: entering %s was cancelled; nothing was written. Call again with a new idempotency key to start over", apperr.ErrConflict, valueWords(*ref))
 	case hasStatus(status, client.ConditionComplete, client.ConditionUnknown):
-		return nil, nil, fmt.Errorf("%w: credential-api cannot tell whether %s was saved; nothing was written. Call again with another requestId to start over", apperr.ErrConflict, valueWords(*ref))
+		return nil, nil, fmt.Errorf("%w: credential-api cannot tell whether %s was saved; nothing was written. Call again with a new idempotency key to start over", apperr.ErrConflict, valueWords(*ref))
 	default:
 		message := fmt.Sprintf("Enter %s on credential-api's page.", valueWords(*ref))
 		view.Elicitation = &Elicitation{Mode: ElicitationModeURL, ElicitationID: status.ID, URL: status.URL, Message: message}
@@ -282,7 +282,7 @@ func credentialDescription(w Write, ref connector.NewSecret, view *CredentialRes
 // given, so any other file is refused.
 func committedFile(request client.Request, status client.Status) ([]byte, error) {
 	refuse := func(reason string) error {
-		return fmt.Errorf("%w: credential-api's encrypted file of Secret %s %s; nothing was written. Call again with another requestId to enter it again", apperr.ErrConflict, status.Name, reason)
+		return fmt.Errorf("%w: credential-api's encrypted file of Secret %s %s; nothing was written. Call again with a new idempotency key to enter it again", apperr.ErrConflict, status.Name, reason)
 	}
 	if !isTrue(status, client.ConditionComplete) || status.File == "" {
 		return nil, refuse("is missing")
@@ -405,7 +405,7 @@ func credentialAPIError(err error) error {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return fmt.Errorf("%w: %s", apperr.ErrInvalid, detail)
 	case http.StatusConflict:
-		return fmt.Errorf("%w: %s; call again with another requestId to start over", apperr.ErrConflict, detail)
+		return fmt.Errorf("%w: %s; call again with a new idempotency key to start over", apperr.ErrConflict, detail)
 	case http.StatusNotFound:
 		return fmt.Errorf("%w: %s", apperr.ErrNotFound, detail)
 	case http.StatusForbidden:

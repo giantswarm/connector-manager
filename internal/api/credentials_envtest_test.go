@@ -385,6 +385,41 @@ func TestEnvtestCredentials(t *testing.T) {
 		h.assertAbsent(orgNS, "dry")
 	})
 
+	t.Run("an idempotency key: the same key finds the same operation, a new one opens another", func(t *testing.T) {
+		args := map[string]any{"name": "keyed", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
+		_, isErr := h.tool("orgadmin", ToolCreateConnector, args)
+		require.True(t, isErr)
+		first := api.latest(t).status.ID
+		_, _ = h.tool("orgadmin", ToolCreateConnector, args)
+		assert.Equal(t, first, api.latest(t).status.ID, "the repeated call finds the same operation")
+
+		args["idempotencyKey"] = "after-cancel-1"
+		_, isErr = h.tool("orgadmin", ToolCreateConnector, args)
+		require.True(t, isErr)
+		second := api.latest(t).status.ID
+		assert.NotEqual(t, first, second, "a new key opens a new operation")
+		_, _ = h.tool("orgadmin", ToolCreateConnector, args)
+		assert.Equal(t, second, api.latest(t).status.ID)
+
+		args["idempotencyKey"] = strings.Repeat("k", 129)
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, args)
+		require.True(t, isErr)
+		assert.Contains(t, text, "idempotencyKey must be a string of 1 to 128 characters")
+
+		body := map[string]any{"name": "keyed-rest", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
+		status, _ := h.callWithHeader("orgadmin", http.MethodPost, "/api/v1/connectors", body, http.Header{"Idempotency-Key": {"one"}})
+		require.Equal(t, http.StatusAccepted, status)
+		one := api.latest(t).status.ID
+		status, _ = h.callWithHeader("orgadmin", http.MethodPost, "/api/v1/connectors", body, http.Header{"Idempotency-Key": {"one"}})
+		require.Equal(t, http.StatusAccepted, status)
+		assert.Equal(t, one, api.latest(t).status.ID, "the same Idempotency-Key finds the same operation")
+		status, _ = h.callWithHeader("orgadmin", http.MethodPost, "/api/v1/connectors", body, http.Header{"Idempotency-Key": {"two"}})
+		require.Equal(t, http.StatusAccepted, status)
+		assert.NotEqual(t, one, api.latest(t).status.ID, "a new Idempotency-Key opens a new operation")
+		status, _ = h.callWithHeader("orgadmin", http.MethodPost, "/api/v1/connectors", body, http.Header{"Idempotency-Key": {strings.Repeat("k", 129)}})
+		assert.Equal(t, http.StatusBadRequest, status)
+	})
+
 	t.Run("an encrypted file whose metadata does not match its operation is refused", func(t *testing.T) {
 		args := map[string]any{"name": "mismatch", "namespace": gitOrgNS, "spec": apiKeySpec("X-API-Key", ""), "mode": service.ModeCommit}
 		_, isErr := h.tool("gitadmin", ToolCreateConnector, args)
@@ -394,7 +429,7 @@ func TestEnvtestCredentials(t *testing.T) {
 		before := len(h.remote.PullRequests())
 		text, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.True(t, isErr)
-		assert.Equal(t, "conflict: credential-api's encrypted file of Secret "+name+" holds Secret org-acme/"+name+"; nothing was written. Call again with another requestId to enter it again", text)
+		assert.Equal(t, "conflict: credential-api's encrypted file of Secret "+name+" holds Secret org-acme/"+name+"; nothing was written. Call again with a new idempotency key to enter it again", text)
 		assert.Len(t, h.remote.PullRequests(), before)
 	})
 
