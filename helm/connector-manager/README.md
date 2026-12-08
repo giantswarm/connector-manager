@@ -36,6 +36,11 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | github.tokenExchange.clientID | string | `""` | The exchange client's ID; empty reads `client-id` of existingSecret. |
 | github.tokenExchange.existingSecret | string | `""` | Secret with the exchange client's `client-secret` (and `client-id`). |
 | github.tokenExchange.caSecretName | string | `""` | Secret with a CA bundle (`ca.crt`) for the broker. |
+| credentials.apiURL | string | `""` | Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled`, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in. |
+| credentials.audience | string | `"credential-api"` | Audience of the projected ServiceAccount token connector-manager sends to credential-api: credential-api's `audience`. |
+| credentials.expirationSeconds | int | `3600` | Lifetime of that token, in seconds; the kubelet renews it before it expires. |
+| muster.url | string | `""` | muster's public URL (its `oauth.mcpClient.publicUrl`): the redirect URI an OAuth client registers starts with it. Empty: answers name no redirect URI. |
+| muster.oauthCallbackPath | string | `"/oauth/proxy/callback"` | muster's `oauth.mcpClient.callbackPath`: the callback of the connectors of muster's namespace. A connector of another namespace signs in through `/oauth/ns/<namespace>/callback`. |
 | muster.mcpServer.enabled | bool | `true` | Register connector-manager in muster (its MCPServer in muster's namespace), so muster offers its tools. |
 | muster.mcpServer.name | string | `"connector-manager"` |  |
 | muster.mcpServer.autoStart | bool | `true` |  |
@@ -52,6 +57,8 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | networkPolicy.musterPeers | list | `[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"muster"}}}]` | Peers admitted to the MCP port: muster's pods. |
 | networkPolicy.gatewayPeers | list | `[]` | Peers admitted to the REST port: the gateway in front of the HTTPRoute. |
 | networkPolicy.allowEgressHTTPS | bool | `true` | Egress to the Kubernetes API, the OpenID Provider's JWKS, muster's broker and GitHub (TCP 443 and 6443). |
+| networkPolicy.credentialAPI.peers | list | `[{"namespaceSelector":{},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"credential-api"}}}]` | Peers of credential-api's pods, admitted for egress when `credentials.apiURL` is set. |
+| networkPolicy.credentialAPI.port | int | `8080` | credential-api's container port. |
 | httpRoute.enabled | bool | `false` | Expose the REST API (`/api/v1` only) through a Gateway API HTTPRoute. The MCP endpoint is never exposed. |
 | httpRoute.parentRefs | list | `[]` |  |
 | httpRoute.hostnames | list | `[]` |  |

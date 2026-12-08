@@ -181,6 +181,8 @@ github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e h1:y/1nzrdF+RPds
 github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e/go.mod h1:awFzISqLJoZLm+i9QQ4SgMNHDqljH6jWV0B36V5MrUM=
 github.com/getsops/sops/v3 v3.13.3 h1:saYczbT88kD1saNChe1cAbFQe5mrRhTIfEw3TaEcmK0=
 github.com/getsops/sops/v3 v3.13.3/go.mod h1:3mUuUtKnJ63IzIvU4LQoDXdp0ZvorY5s2hEc7UVNfx8=
+github.com/giantswarm/credential-api/client v0.6.0 h1:8MpZ8Gr2UQZUcUrNc7DYF+k9z5+12MD6i3kvir+jwPM=
+github.com/giantswarm/credential-api/client v0.6.0/go.mod h1:a+0boiu8GDjhA7mf1bz0OmuAptIh/eCljlGLqBT5aDg=
 github.com/giantswarm/gitops-commit v0.16.0 h1:LsbnPtl4z3TBRYmLeHm93T2gTWMhL6gO/7X1Wfu6GeQ=
 github.com/giantswarm/gitops-commit v0.16.0/go.mod h1:nR4P55u081OI8fVA7Wn1+Kos7FYQ5xSydPK5WzTKf+4=
 github.com/giantswarm/mcp-oauth v1.27.0 h1:tP4dPHNsleecfjRp/bsNoWsI/JFJSbaag3sUL8JaGQQ=

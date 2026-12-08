@@ -62,11 +62,12 @@ type Config struct {
 
 // Service implements the tools.
 type Service struct {
-	clients   Clients
-	cfg       Config
-	committer *gitops.Committer
-	log       *slog.Logger
-	now       func() time.Time
+	clients     Clients
+	cfg         Config
+	committer   *gitops.Committer
+	credentials CredentialConfig
+	log         *slog.Logger
+	now         func() time.Time
 }
 
 // New builds the service.
@@ -107,6 +108,12 @@ type Result struct {
 	Connector *connector.Connector `json:"connector,omitempty"`
 	// Deleted reports a delete in mode apply that took place.
 	Deleted bool `json:"deleted,omitempty"`
+	// Credential is the new key of a write whose spec names a Secret
+	// reference without a name.
+	Credential *CredentialResult `json:"credential,omitempty"`
+	// Pending reports a write that waits for a person to enter the new key's
+	// value: nothing was written yet.
+	Pending bool `json:"pending,omitempty"`
 	// Commit is the pull request of mode commit.
 	Commit *gitops.Result `json:"commit,omitempty"`
 	// Next says what follows.
@@ -243,15 +250,43 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res
 		return nil, err
 	}
 	obj := connector.Object(w.Namespace, w.Name, spec)
+	request := gitops.Request{Namespace: w.Namespace, Verb: "create", Tool: "create_connector",
+		Summary: fmt.Sprintf("Create connector %s/%s", w.Namespace, w.Name)}
+	stop, credential, err := s.newSecret(ctx, caller, w, obj, true, &request)
+	if stop != nil || err != nil {
+		return stop, err
+	}
 	written, err := caller.Dynamic.Resource(connector.GVR).Namespace(w.Namespace).Create(ctx, obj, metav1.CreateOptions{DryRun: s.dryRun(w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return nil, kubeError(err, "create connector "+w.Namespace+"/"+w.Name)
 	}
 	if w.Mode == ModeCommit {
-		return s.commit(ctx, w, gitops.Request{Namespace: w.Namespace, Write: connector.ForGit(obj), Verb: "create", Tool: "create_connector",
-			Summary: fmt.Sprintf("Create connector %s/%s", w.Namespace, w.Name)})
+		request.Write = connector.ForGit(obj)
+		res, err = s.commit(ctx, w, request)
+		return withCredential(res, credential), err
 	}
-	return s.applied(w, written)
+	res, err = s.applied(w, written)
+	return withCredential(res, credential), err
+}
+
+// newSecret lands the new key of obj's spec, when a Secret reference of it
+// names no Secret (landNewSecret); stop and credential are nil otherwise.
+func (s *Service) newSecret(ctx context.Context, caller *kube.Clients, w Write, obj *unstructured.Unstructured, create bool, req *gitops.Request) (stop *Result, credential *CredentialResult, err error) {
+	spec, _, _ := unstructured.NestedMap(obj.Object, "spec")
+	ref, err := connector.FindNewSecret(spec)
+	if err != nil || ref == nil {
+		return nil, nil, err
+	}
+	obj.Object["spec"] = spec
+	return s.landNewSecret(ctx, caller, w, ref, obj, create, req)
+}
+
+// withCredential adds a write's new key to its answer.
+func withCredential(res *Result, credential *CredentialResult) *Result {
+	if res != nil {
+		res.Credential = credential
+	}
+	return res
 }
 
 // Update replaces a connector's spec; the approval settings, the suspension
@@ -370,15 +405,24 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	if err := connector.RefusePlainCredentials(connector.Headers(spec), kept); err != nil {
 		return nil, err
 	}
+	var credential *CredentialResult
+	if tool == "update_connector" {
+		var stop *Result
+		if stop, credential, err = s.newSecret(ctx, caller, *w, desired, false, &request); stop != nil || err != nil {
+			return stop, err
+		}
+	}
 	written, err := resource.Update(ctx, desired, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return nil, kubeError(err, verb+" connector "+w.Namespace+"/"+w.Name)
 	}
 	if w.Mode == ModeCommit {
 		request.Write = connector.ForGit(desired)
-		return s.commit(ctx, *w, request)
+		res, err := s.commit(ctx, *w, request)
+		return withCredential(res, credential), err
 	}
-	return s.applied(*w, written)
+	res, err := s.applied(*w, written)
+	return withCredential(res, credential), err
 }
 
 // applied is a write's answer in mode apply.

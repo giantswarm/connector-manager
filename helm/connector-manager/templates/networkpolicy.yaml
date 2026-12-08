@@ -55,6 +55,13 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    {{- if .Values.credentials.apiURL }}
+    - to:
+        {{- toYaml .Values.networkPolicy.credentialAPI.peers | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.networkPolicy.credentialAPI.port }}
+    {{- end }}
     {{- if .Values.networkPolicy.allowEgressHTTPS }}
     - to:
         - ipBlock:

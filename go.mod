@@ -3,6 +3,8 @@ module github.com/giantswarm/connector-manager
 go 1.27.0
 
 require (
+	filippo.io/age v1.4.0
+	github.com/giantswarm/credential-api/client v0.6.0
 	github.com/giantswarm/gitops-commit v0.16.0
 	github.com/giantswarm/mcp-oauth v1.27.0
 	github.com/giantswarm/mcp-toolkit v0.18.0
@@ -37,7 +39,6 @@ require (
 	cloud.google.com/go/monitoring v1.30.0 // indirect
 	cloud.google.com/go/storage v1.63.1 // indirect
 	code.dny.dev/ssrf v0.3.0 // indirect
-	filippo.io/age v1.4.0 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.22.0 // indirect

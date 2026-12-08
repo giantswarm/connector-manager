@@ -9,3 +9,7 @@ global:
     clientId: agent-platform
     kubernetes:
       audiences: [dex-k8s-authenticator]
+credentials:
+  apiURL: http://credential-api.agent-platform.svc:8080
+muster:
+  url: https://muster.example.test

@@ -18,7 +18,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 ```text
 Create a connector: a muster MCPServer, written as you.
 
-Kinds: no auth; per-person OAuth sign-in (auth.type oauth); an existing Secret named for an API-key header (headersFrom), an OAuth client (auth.authorizationServer.clientCredentialsSecretRef) or token exchange (auth.tokenExchange.clientCredentialsSecretRef); you must be allowed to get it. A credential in a plain header value is refused. approval and restartRequestedAt are not written here.
+Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused. approval and restartRequestedAt are not written here.
 ```
 
 ```json
@@ -42,6 +42,10 @@ Kinds: no auth; per-person OAuth sign-in (auth.type oauth); an existing Secret n
     },
     "namespace": {
       "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "type": "string"
+    },
+    "requestId": {
+      "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
       "type": "string"
     },
     "spec": {
@@ -246,7 +250,7 @@ muster disconnects a suspended connector.
 ```text
 Replace a connector's spec, as you.
 
-The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. Kinds: no auth; per-person OAuth sign-in (auth.type oauth); an existing Secret named for an API-key header (headersFrom), an OAuth client (auth.authorizationServer.clientCredentialsSecretRef) or token exchange (auth.tokenExchange.clientCredentialsSecretRef); you must be allowed to get it. A credential in a plain header value is refused. approval and restartRequestedAt are not written here.
+The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused. approval and restartRequestedAt are not written here.
 ```
 
 ```json
@@ -270,6 +274,10 @@ The approval settings, the suspension and the restart request keep their stored 
     },
     "namespace": {
       "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "type": "string"
+    },
+    "requestId": {
+      "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
       "type": "string"
     },
     "spec": {

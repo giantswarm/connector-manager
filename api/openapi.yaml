@@ -93,9 +93,11 @@ paths:
                   properties:
                     name: { type: string }
                     spec: { $ref: "#/components/schemas/Spec" }
+                    requestId: { $ref: "#/components/schemas/RequestID" }
       responses:
         "201": { $ref: "#/components/responses/Result" }
         "200": { $ref: "#/components/responses/Result" }
+        "202": { $ref: "#/components/responses/Pending" }
         default: { $ref: "#/components/responses/Error" }
   /api/v1/connectors/{name}:
     parameters:
@@ -131,8 +133,10 @@ paths:
                   required: [spec]
                   properties:
                     spec: { $ref: "#/components/schemas/Spec" }
+                    requestId: { $ref: "#/components/schemas/RequestID" }
       responses:
         "200": { $ref: "#/components/responses/Result" }
+        "202": { $ref: "#/components/responses/Pending" }
         default: { $ref: "#/components/responses/Error" }
     delete:
       summary: Delete a connector; a Secret it names stays
@@ -203,6 +207,15 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Result" }
+    Pending:
+      description: |
+        Nothing was written: a person enters the new key's value on
+        credential-api's page, `credential.elicitation.url`, signed in as
+        themselves. The same request, repeated once the value is saved, writes
+        the connector.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Result" }
     Error:
       description: |
         A refusal or a failure, as an RFC 9457 problem whose `error` member
@@ -240,17 +253,29 @@ components:
           type: string
           enum: [apply, commit]
           default: apply
+    RequestID:
+      type: string
+      maxLength: 128
+      description: Any new value starts a new key entry after one was cancelled or ended uncertain
     Spec:
       type: object
       description: |
         A muster MCPServer spec (muster's API types; the API server's CRD and
         admission policies validate it). Connector kinds: no authentication;
-        per-person OAuth sign-in (`auth.type: oauth`); a reference to an
-        existing Secret for an API-key header (`headersFrom`), an OAuth client
+        per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from
+        a Secret: an API-key header (`headersFrom`), an OAuth client
         (`auth.authorizationServer.clientCredentialsSecretRef`) or token
-        exchange (`auth.tokenExchange.clientCredentialsSecretRef`). You must be
-        allowed to get every Secret you name. A credential in a plain `headers`
-        value is refused. `approval` and `restartRequestedAt` are refused here.
+        exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference
+        with a Secret name uses that Secret; muster's admission decides which
+        you may name. A `headersFrom` entry or an authorization server
+        `clientCredentialsSecretRef` without a name asks for a new key, one per
+        request: a person enters its value on credential-api's page (`202`),
+        and the repeated request writes the connector naming the new Secret,
+        `tenant-credential-connector-<name>-` and five generated characters.
+        Only the Secret's name may be left out: `valueFrom.key` stays
+        required, and a missing `clientIdKey` and `clientSecretKey` read
+        muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` and
+        `restartRequestedAt` are refused here.
       additionalProperties: true
       properties:
         type: { type: string, enum: [streamable-http, sse, stdio] }
@@ -299,6 +324,29 @@ components:
         dryRun: { type: boolean }
         connector: { $ref: "#/components/schemas/Connector" }
         deleted: { type: boolean }
+        pending:
+          type: boolean
+          description: Nothing was written; the write waits for the new key's value
+        credential:
+          type: object
+          description: The new key of a write whose spec names a Secret reference without a name
+          properties:
+            secretName:
+              type: string
+              description: The new Secret's name, once its value is saved
+            redirectURI:
+              type: string
+              description: The redirect URI (RFC 6749 section 3.1.2) an OAuth client registers at its authorization server: muster's OAuth callback for the connector's namespace
+            elicitation:
+              type: object
+              description: An MCP URL mode elicitation (ElicitRequestURLParams) of credential-api's page
+              required: [mode, elicitationId, url, message]
+              properties:
+                mode: { type: string, enum: [url] }
+                elicitationId: { type: string }
+                url: { type: string }
+                message: { type: string }
+            next: { type: string }
         next: { type: string }
         commit:
           type: object

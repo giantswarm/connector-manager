@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	credentialclient "github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
@@ -52,6 +53,11 @@ type serveOptions struct {
 	githubExchangeSecretFile string
 	githubExchangeAudience   string
 	githubExchangeCAFile     string
+
+	credentialAPIURL       string
+	credentialAPITokenFile string
+	musterURL              string
+	musterCallbackPath     string
 }
 
 func newServeCmd() *cobra.Command {
@@ -84,6 +90,10 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.githubExchangeSecretFile, "github-token-exchange-client-secret-file", envOr("CONNECTOR_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE", ""), "Mounted confidential client secret file (CONNECTOR_MANAGER_GITHUB_TOKEN_EXCHANGE_CLIENT_SECRET_FILE)")
 	f.StringVar(&o.githubExchangeAudience, "github-token-exchange-audience", envOr("CONNECTOR_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE", ""), "RFC 8693 audience: the provider App (muster's aggregator.providerApps name) whose grant the broker releases (CONNECTOR_MANAGER_GITHUB_TOKEN_EXCHANGE_AUDIENCE)")
 	f.StringVar(&o.githubExchangeCAFile, "github-token-exchange-ca-file", envOr("CONNECTOR_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE", ""), "Additional CA bundle for the token exchange (CONNECTOR_MANAGER_GITHUB_TOKEN_EXCHANGE_CA_FILE)")
+	f.StringVar(&o.credentialAPIURL, "credential-api-url", envOr("CONNECTOR_MANAGER_CREDENTIAL_API_URL", ""), "Base URL of credential-api's manager API, normally its in-cluster Service, where a person enters a connector's key; empty: a connector names an existing Secret only. Needs --credential-api-token-file and --enable-oauth (CONNECTOR_MANAGER_CREDENTIAL_API_URL)")
+	f.StringVar(&o.credentialAPITokenFile, "credential-api-token-file", envOr("CONNECTOR_MANAGER_CREDENTIAL_API_TOKEN_FILE", ""), "Projected ServiceAccount token for credential-api's audience, read on every call (CONNECTOR_MANAGER_CREDENTIAL_API_TOKEN_FILE)")
+	f.StringVar(&o.musterURL, "muster-url", envOr("CONNECTOR_MANAGER_MUSTER_URL", ""), "muster's public URL (oauth.mcpClient.publicUrl), which starts the redirect URI an OAuth client registers; empty: answers name none (CONNECTOR_MANAGER_MUSTER_URL)")
+	f.StringVar(&o.musterCallbackPath, "muster-oauth-callback-path", envOr("CONNECTOR_MANAGER_MUSTER_OAUTH_CALLBACK_PATH", service.DefaultOAuthCallbackPath), "muster's oauth.mcpClient.callbackPath: the callback of the connectors of muster's namespace; another namespace's is /oauth/ns/<namespace>/callback (CONNECTOR_MANAGER_MUSTER_OAUTH_CALLBACK_PATH)")
 	f.StringVar(&o.githubAPIURL, "github-api-url", envOr("CONNECTOR_MANAGER_GITHUB_API_URL", server.DefaultGitHubAPIURL), "GitHub REST API base URL (CONNECTOR_MANAGER_GITHUB_API_URL)")
 	return cmd
 }
@@ -139,6 +149,9 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if err := validateGitHubExchange(o); err != nil {
 		return err
 	}
+	if err := validateCredentialAPI(o); err != nil {
+		return err
+	}
 
 	clients, err := kube.New(kube.Config{Kubeconfig: o.kubeconfig, Context: o.kubeContext, InCluster: o.inCluster, AsCaller: o.oauthEnabled})
 	if err != nil {
@@ -156,11 +169,21 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		}, o.githubExchangeAudience, user, clients.Own().Dynamic))
 	}
 
+	if o.credentialAPIURL != "" {
+		credentialAPI, err := credentialclient.New(o.credentialAPIURL, credentialclient.TokenFile(o.credentialAPITokenFile), nil)
+		if err != nil {
+			return fmt.Errorf("--credential-api-url: %w", err)
+		}
+		svc.WithCredentials(service.CredentialConfig{API: credentialAPI, MusterURL: o.musterURL, CallbackPath: o.musterCallbackPath})
+	} else {
+		svc.WithCredentials(service.CredentialConfig{MusterURL: o.musterURL, CallbackPath: o.musterCallbackPath})
+	}
+
 	toolTimeout := o.toolTimeout
 	if toolTimeout == 0 {
 		toolTimeout = -1
 	}
-	mcpSrv := api.NewMCPServer(svc, build, api.WithToolPolicy(toolpolicy.Options{Timeout: toolTimeout, MaxResultBytes: o.maxResponseBytes, Logger: log, User: validatedUser}))
+	mcpSrv := api.NewMCPServer(svc, build, api.WithLifecycle(ctx), api.WithToolPolicy(toolpolicy.Options{Timeout: toolTimeout, MaxResultBytes: o.maxResponseBytes, Logger: log, User: validatedUser}))
 	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, Build: build, ShutdownContext: budget.WorkContext}
 	if o.oauthEnabled {
 		cfg.OAuth = &server.OAuthConfig{Settings: oauthSettings}
@@ -170,7 +193,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		return err
 	}
 	log.Info("connector-manager starting", "version", build.Version, "commit", build.Commit, "listen", o.listen, "mcpListen", o.mcpListen,
-		"namespace", o.namespace, "namespaceSelector", o.namespaceSelector, "oauth", o.oauthEnabled, "commitMode", svc.CommitEnabled())
+		"namespace", o.namespace, "namespaceSelector", o.namespaceSelector, "oauth", o.oauthEnabled, "commitMode", svc.CommitEnabled(), "credentialAPI", o.credentialAPIURL != "")
 	return srv.Run(ctx)
 }
 
@@ -222,6 +245,24 @@ func validateGitHubExchange(o *serveOptions) error {
 		return errors.New("GitHub token exchange requires --enable-oauth: its subject token is the person's ID token")
 	}
 	return o.gitHubExchangeConfig().Validate()
+}
+
+// validateCredentialAPI checks the credential-api options: the person who
+// enters a value is the caller, so they need OAuth.
+func validateCredentialAPI(o *serveOptions) error {
+	if o.credentialAPIURL == "" {
+		if o.credentialAPITokenFile != "" {
+			return errors.New("--credential-api-token-file requires --credential-api-url")
+		}
+		return nil
+	}
+	if o.credentialAPITokenFile == "" {
+		return errors.New("--credential-api-url requires --credential-api-token-file, the projected ServiceAccount token for credential-api's audience")
+	}
+	if !o.oauthEnabled {
+		return errors.New("--credential-api-url requires --enable-oauth: the person who enters a credential is the caller")
+	}
+	return nil
 }
 
 func envOr(key, def string) string {
