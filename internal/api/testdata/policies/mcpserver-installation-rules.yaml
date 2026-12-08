@@ -1,0 +1,156 @@
+# muster's mcpserver-installation-rules policy (helm/muster/templates/admission-mcpserver-installation-rules.yaml
+# of giantswarm/muster#2065), rendered for muster's namespace agent-platform with
+# muster.mcpServerNamespaceSelector selecting the organization namespaces: the
+# admission check that keeps muster's identities out of organization connectors.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: muster-mcpserver-installation-rules
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["muster.giantswarm.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["mcpservers"]
+  matchConditions:
+    - name: spec-written
+      expression: "request.operation == 'CREATE' || object.spec != oldObject.spec"
+  # The object is untyped here, so a field named like a CEL reserved word
+  # (namespace) is read by key, never as __namespace__.
+  variables:
+    - name: outsideMusterNamespace
+      expression: "string(request.namespace) != 'agent-platform'"
+    - name: identityFields
+      expression: >-
+        (has(object.spec.family) ? ['family'] : []) +
+        (has(object.spec.auth) && has(object.spec.auth.requiredAudiences) && size(object.spec.auth.requiredAudiences) > 0 ? ['auth.requiredAudiences'] : []) +
+        (has(object.spec.auth) && has(object.spec.auth.forwardToken) && object.spec.auth.forwardToken ? ['auth.forwardToken'] : []) +
+        (has(object.spec.auth) && has(object.spec.auth.forwardIdentity) && object.spec.auth.forwardIdentity ? ['auth.forwardIdentity'] : []) +
+        (has(object.spec.auth) && has(object.spec.auth.tokenExchange) ? ['auth.tokenExchange'] : []) +
+        (has(object.spec.auth) && has(object.spec.auth.type) && object.spec.auth.type == 'sigv4' ? ['auth.type sigv4'] : [])
+    - name: authRefs
+      expression: >-
+        !has(object.spec.auth) ? [] :
+        (has(object.spec.auth.tokenExchange) && has(object.spec.auth.tokenExchange.enabled) && object.spec.auth.tokenExchange.enabled &&
+          has(object.spec.auth.tokenExchange.clientCredentialsSecretRef) ?
+          [object.spec.auth.tokenExchange.clientCredentialsSecretRef] : []) +
+        (has(object.spec.auth.authorizationServer) && has(object.spec.auth.authorizationServer.clientCredentialsSecretRef) ?
+          [object.spec.auth.authorizationServer.clientCredentialsSecretRef] : [])
+    - name: foreignSecretFields
+      expression: >-
+        !has(object.spec.auth) ? [] :
+        (has(object.spec.auth.tokenExchange) && has(object.spec.auth.tokenExchange.clientCredentialsSecretRef) &&
+          'namespace' in object.spec.auth.tokenExchange.clientCredentialsSecretRef &&
+          object.spec.auth.tokenExchange.clientCredentialsSecretRef['namespace'] != '' &&
+          string(object.spec.auth.tokenExchange.clientCredentialsSecretRef['namespace']) != string(request.namespace) ?
+          ['auth.tokenExchange.clientCredentialsSecretRef names namespace ' + string(object.spec.auth.tokenExchange.clientCredentialsSecretRef['namespace'])] : []) +
+        (has(object.spec.auth.authorizationServer) && has(object.spec.auth.authorizationServer.clientCredentialsSecretRef) &&
+          'namespace' in object.spec.auth.authorizationServer.clientCredentialsSecretRef &&
+          object.spec.auth.authorizationServer.clientCredentialsSecretRef['namespace'] != '' &&
+          string(object.spec.auth.authorizationServer.clientCredentialsSecretRef['namespace']) != string(request.namespace) ?
+          ['auth.authorizationServer.clientCredentialsSecretRef names namespace ' + string(object.spec.auth.authorizationServer.clientCredentialsSecretRef['namespace'])] : [])
+    - name: protectedSecrets
+      expression: "[\"muster-encryption-key\"]"
+    - name: protectedRefs
+      expression: >-
+        ((has(object.spec.headersFrom) ?
+          object.spec.headersFrom.filter(h, h.valueFrom.type == 'Secret').map(h, string(request.namespace) + '/' + string(h.valueFrom.name)) : []) +
+        variables.authRefs.map(r,
+          ('namespace' in r && r['namespace'] != '' ? string(r['namespace']) : string(request.namespace)) + '/' + string(r.name)))
+        .filter(r, variables.protectedSecrets.exists(p, r == 'agent-platform/' + p))
+    - name: principalAudience
+      expression: >-
+        has(object.spec.auth) && has(object.spec.auth.principalAudience) ? string(object.spec.auth.principalAudience) : ''
+    # [audience, URL] pairs of principalAudiences, none without organization
+    # principals: muster then lists no audience.
+    - name: principalAudiences
+      expression: "[]"
+    # The server's URL normalised as muster compares it (normalizeServerURL):
+    # scheme and host lower-case, no default port, no trailing slash; '' for
+    # a URL muster lists nowhere (a query, a fragment, not absolute http(s)).
+    - name: serverURL
+      expression: >-
+        variables.principalAudience == '' || !has(object.spec.url) ||
+        object.spec.url.contains('?') || object.spec.url.contains('#') || !isURL(object.spec.url) ||
+        !(url(object.spec.url).getScheme().lowerAscii() in ['http', 'https']) || url(object.spec.url).getHostname() == '' ? '' :
+        url(object.spec.url).getScheme().lowerAscii() + '://' +
+        (url(object.spec.url).getHostname().contains(':') ? '[' + url(object.spec.url).getHostname().lowerAscii() + ']' : url(object.spec.url).getHostname().lowerAscii()) +
+        (url(object.spec.url).getPort() == '' ||
+          (url(object.spec.url).getScheme().lowerAscii() == 'https' && url(object.spec.url).getPort() == '443') ||
+          (url(object.spec.url).getScheme().lowerAscii() == 'http' && url(object.spec.url).getPort() == '80') ? '' : ':' + url(object.spec.url).getPort()) +
+        (url(object.spec.url).getEscapedPath().endsWith('/') ?
+          url(object.spec.url).getEscapedPath().substring(0, size(url(object.spec.url).getEscapedPath()) - 1) : url(object.spec.url).getEscapedPath())
+    # muster lower-cases a host with strings.ToLower, CEL with lowerAscii
+    # only: when the parsed host of the server's URL, or of a URL listed for
+    # its audience, has a non-ASCII character (written as is or
+    # percent-encoded), the audience must be listed and muster's own check
+    # compares the URLs.
+    - name: principalAudienceListed
+      expression: >-
+        variables.principalAudience == '' ||
+        (variables.serverURL != '' && variables.principalAudiences.exists(e, e[0] == variables.principalAudience &&
+          [e[1]].exists(u, !u.contains('?') && !u.contains('#') && isURL(u) && (
+            url(object.spec.url).getHostname().matches('[^\\x00-\\x7f]') ||
+            url(u).getHostname().matches('[^\\x00-\\x7f]') ||
+            url(u).getScheme().lowerAscii() + '://' +
+            (url(u).getHostname().contains(':') ? '[' + url(u).getHostname().lowerAscii() + ']' : url(u).getHostname().lowerAscii()) +
+            (url(u).getPort() == '' ||
+              (url(u).getScheme().lowerAscii() == 'https' && url(u).getPort() == '443') ||
+              (url(u).getScheme().lowerAscii() == 'http' && url(u).getPort() == '80') ? '' : ':' + url(u).getPort()) +
+            (url(u).getEscapedPath().endsWith('/') ?
+              url(u).getEscapedPath().substring(0, size(url(u).getEscapedPath()) - 1) : url(u).getEscapedPath())
+            == variables.serverURL))))
+  validations:
+    - expression: "object.spec.type != 'stdio'"
+      message: >-
+        type "stdio" is not supported in Kubernetes mode: a stdio server is started as a subprocess of the muster pod.
+        Run the MCP server as its own workload and register it with type "streamable-http" or "sse"
+      reason: Invalid
+    - expression: "!variables.outsideMusterNamespace || size(variables.identityFields) == 0"
+      messageExpression: >-
+        'an MCPServer outside muster\'s namespace gets no identity from muster: ' + variables.identityFields.join(', ') +
+        (size(variables.identityFields) == 1 ? ' is' : ' are') + ' not allowed in namespace ' + string(request.namespace) +
+        '; only a server in muster\'s namespace agent-platform may use them'
+      reason: Forbidden
+    - expression: "!variables.outsideMusterNamespace || size(variables.foreignSecretFields) == 0"
+      messageExpression: >-
+        'an MCPServer outside muster\'s namespace reads Secrets of its own namespace only: ' +
+        variables.foreignSecretFields.join(', ') + ', not the server\'s namespace ' + string(request.namespace)
+      reason: Forbidden
+    - expression: "size(variables.protectedRefs) == 0"
+      messageExpression: >-
+        'muster never reads this Secret for an MCPServer: ' + variables.protectedRefs.join(', ') +
+        ' is one of muster\'s own; reference a Secret of its own'
+      reason: Forbidden
+    - expression: "variables.principalAudienceListed"
+      messageExpression: >-
+        'principalAudience ' + variables.principalAudience + ' may not be sent to ' + string(object.spec.url) +
+        ': not in aggregator.oauth.server.principalAudiences (muster.oauth.server.principalAudiences of the chart)'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: muster-mcpserver-installation-rules
+spec:
+  policyName: muster-mcpserver-installation-rules
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: agent-platform
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: muster-mcpserver-installation-rules-selected-namespaces
+spec:
+  policyName: muster-mcpserver-installation-rules
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+      - key: agent-platform.giantswarm.io/organization
+        operator: Exists
