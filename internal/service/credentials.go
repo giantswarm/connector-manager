@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/gitops-commit/sopsenc"
@@ -413,35 +412,3 @@ func credentialAPIError(err error) error {
 	}
 	return fmt.Errorf("%w: %v", apperr.ErrUnavailable, refusal)
 }
-
-// AwaitCredentialOperation reads the operation id until it ends: true once
-// the person saved it; false when it was cancelled or ended uncertain, could
-// not be read, or ctx ended.
-func (s *Service) AwaitCredentialOperation(ctx context.Context, id string) bool {
-	if s.credentials.API == nil {
-		return false
-	}
-	ticker := time.NewTicker(credentialStatusInterval)
-	defer ticker.Stop()
-	for {
-		status, err := s.credentials.API.Status(ctx, id)
-		if err != nil {
-			return false
-		}
-		switch {
-		case isTrue(status, client.ConditionComplete):
-			return true
-		case isTrue(status, client.ConditionDenied), hasStatus(status, client.ConditionComplete, client.ConditionUnknown):
-			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-ticker.C:
-		}
-	}
-}
-
-// credentialStatusInterval is how often AwaitCredentialOperation reads an
-// operation's status.
-const credentialStatusInterval = time.Second

@@ -316,7 +316,7 @@
                     "properties": {
                         "peers": {
                             "type": "array",
-                            "description": "Peers of credential-api's pods, admitted for egress when `credentials.apiURL` is set.",
+                            "description": "Peers of credential-api's pods, admitted for egress when `credentials.apiURL` is set: by default credential-api in its agent-platform namespace.",
                             "items": {
                                 "type": "object",
                                 "additionalProperties": false,

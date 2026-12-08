@@ -183,7 +183,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if toolTimeout == 0 {
 		toolTimeout = -1
 	}
-	mcpSrv := api.NewMCPServer(svc, build, api.WithLifecycle(ctx), api.WithToolPolicy(toolpolicy.Options{Timeout: toolTimeout, MaxResultBytes: o.maxResponseBytes, Logger: log, User: validatedUser}))
+	mcpSrv := api.NewMCPServer(svc, build, api.WithToolPolicy(toolpolicy.Options{Timeout: toolTimeout, MaxResultBytes: o.maxResponseBytes, Logger: log, User: validatedUser}))
 	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, Build: build, ShutdownContext: budget.WorkContext}
 	if o.oauthEnabled {
 		cfg.OAuth = &server.OAuthConfig{Settings: oauthSettings}

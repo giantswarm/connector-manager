@@ -161,9 +161,12 @@ networkPolicy:
   allowEgressHTTPS: true
   credentialAPI:
     # -- Peers of credential-api's pods, admitted for egress when
-    # `credentials.apiURL` is set.
+    # `credentials.apiURL` is set: by default credential-api in its
+    # agent-platform namespace.
     peers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
-      - namespaceSelector: {}
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: agent-platform-credential-api
         podSelector:
           matchLabels:
             app.kubernetes.io/name: credential-api

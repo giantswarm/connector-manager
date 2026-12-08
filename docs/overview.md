@@ -62,9 +62,10 @@ the API server fills in. A value is entered only on credential-api's page, never
    any page opens;
 2. it opens a credential-api `create` operation for the person, bound to the person, the OAuth
    client, the tool and its arguments (never the MCP session), and answers with its page: from MCP
-   2026-07-28 an `elicitation/create` input request of the tool result; for a 2025-11-25 client that
-   declared URL elicitation `-32042 URLElicitationRequiredError`, then
-   `notifications/elicitation/complete` once the value is saved; any other client gets a refusal
+   2026-07-28 an `elicitation/create` input request of the tool result, without `elicitationId`; for
+   a 2025-11-25 client that declared URL elicitation `-32042 URLElicitationRequiredError`. No
+   `notifications/elicitation/complete` is sent (a MAY in 2025-11-25, removed in 2026-07-28): the
+   client repeats the call once the person is done; any other client gets a refusal
    without the page's URL, which would pass through the model, telling the person to use a client
    with URL elicitation support or the Dev Portal. REST answers `202` with
    `credential.elicitation`, for the portal to open;

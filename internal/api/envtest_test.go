@@ -633,7 +633,7 @@ func newHarness(t *testing.T) *harness {
 	require.NoError(t, err)
 	svc := service.New(clients, service.Config{DefaultNamespace: platformNS, NamespaceSelector: selector}, slog.New(slog.NewJSONHandler(h.logs, nil))).WithCommitter(committer)
 	h.svc = svc
-	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"}, WithLifecycle(ctx))
+	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"})
 	mux := http.NewServeMux()
 	NewREST(svc, buildinfo.Info{Version: "test"}, nil).Register(mux)
 	h.rest = mux
