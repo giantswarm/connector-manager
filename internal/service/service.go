@@ -62,11 +62,12 @@ type Config struct {
 
 // Service implements the tools.
 type Service struct {
-	clients   Clients
-	cfg       Config
-	committer *gitops.Committer
-	log       *slog.Logger
-	now       func() time.Time
+	clients     Clients
+	cfg         Config
+	committer   *gitops.Committer
+	credentials CredentialConfig
+	log         *slog.Logger
+	now         func() time.Time
 }
 
 // New builds the service.
@@ -96,6 +97,9 @@ type Write struct {
 	Name      string
 	Mode      string
 	DryRun    bool
+	// Credential is the stored key create and update give the connector;
+	// nil leaves its Secret references as the spec has them.
+	Credential *connector.Credential
 }
 
 // Result is a write's answer.
@@ -107,6 +111,14 @@ type Result struct {
 	Connector *connector.Connector `json:"connector,omitempty"`
 	// Deleted reports a delete in mode apply that took place.
 	Deleted bool `json:"deleted,omitempty"`
+	// DeletedSecrets are the Secrets a delete in mode apply deleted with the
+	// connector (or, on a dry run, would delete).
+	DeletedSecrets []string `json:"deletedSecrets,omitempty"`
+	// Credential is the connector's stored key, when the write gave one.
+	Credential *CredentialResult `json:"credential,omitempty"`
+	// Pending reports a write that waits for a person to enter the
+	// credential's value: nothing was written yet.
+	Pending bool `json:"pending,omitempty"`
 	// Commit is the pull request of mode commit.
 	Commit *gitops.Result `json:"commit,omitempty"`
 	// Next says what follows.
@@ -243,15 +255,39 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res
 		return nil, err
 	}
 	obj := connector.Object(w.Namespace, w.Name, spec)
+	request := gitops.Request{Namespace: w.Namespace, Verb: "create", Tool: "create_connector",
+		Summary: fmt.Sprintf("Create connector %s/%s", w.Namespace, w.Name)}
+	var credential *CredentialResult
+	if w.Credential != nil {
+		plan, err := s.planCredential(ctx, caller, w, *w.Credential, nil)
+		if err != nil {
+			return nil, err
+		}
+		stop, view, err := s.landCredential(ctx, caller, w, plan, obj, true, &request)
+		if stop != nil || err != nil {
+			return stop, err
+		}
+		credential = view
+	}
 	written, err := caller.Dynamic.Resource(connector.GVR).Namespace(w.Namespace).Create(ctx, obj, metav1.CreateOptions{DryRun: s.dryRun(w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return nil, kubeError(err, "create connector "+w.Namespace+"/"+w.Name)
 	}
 	if w.Mode == ModeCommit {
-		return s.commit(ctx, w, gitops.Request{Namespace: w.Namespace, Write: connector.ForGit(obj), Verb: "create", Tool: "create_connector",
-			Summary: fmt.Sprintf("Create connector %s/%s", w.Namespace, w.Name)})
+		request.Write = connector.ForGit(obj)
+		res, err = s.commit(ctx, w, request)
+		return withCredential(res, credential), err
 	}
-	return s.applied(w, written)
+	res, err = s.applied(w, written)
+	return withCredential(res, credential), err
+}
+
+// withCredential adds a write's stored key to its answer.
+func withCredential(res *Result, credential *CredentialResult) *Result {
+	if res != nil {
+		res.Credential = credential
+	}
+	return res
 }
 
 // Update replaces a connector's spec; the approval settings, the suspension
@@ -264,6 +300,14 @@ func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec) (res
 	return s.modify(ctx, &w, "update_connector", "update", "Update", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, []string, error) {
 		return connector.Replace(stored, spec)
 	})
+}
+
+// refuseCredential refuses a credential on a write that takes none.
+func refuseCredential(w Write, tool string) error {
+	if w.Credential != nil {
+		return fmt.Errorf("%w: %s takes no credential: create_connector and update_connector do", apperr.ErrInvalid, tool)
+	}
+	return nil
 }
 
 // Suspend sets a connector's spec.suspended: muster disconnects a suspended
@@ -300,8 +344,9 @@ func storedHeaders(obj *unstructured.Unstructured) []string {
 	return slices.Collect(maps.Keys(headers))
 }
 
-// Delete deletes a connector. A Secret it names stays: connector-manager
-// neither reads nor deletes Secrets.
+// Delete deletes a connector, and, as the caller, each Secret of its
+// namespace it names that credential-api wrote for a connector and that no
+// other connector of the namespace names.
 func (s *Service) Delete(ctx context.Context, w Write) (res *Result, err error) {
 	defer func() { s.audit(ctx, "delete_connector", w, err) }()
 	return s.modify(ctx, &w, "delete_connector", "delete", "Delete", nil)
@@ -316,6 +361,11 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		return nil, err
 	}
 	*w = prepared
+	if tool != "update_connector" {
+		if err := refuseCredential(*w, tool); err != nil {
+			return nil, err
+		}
+	}
 	access := "update"
 	if change == nil {
 		access = "delete"
@@ -343,19 +393,7 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	request := gitops.Request{Namespace: w.Namespace, Applied: applied, Verb: verb, Tool: tool,
 		Summary: fmt.Sprintf("%s connector %s/%s", title, w.Namespace, w.Name)}
 	if change == nil {
-		uid := stored.GetUID()
-		if err := resource.Delete(ctx, w.Name, metav1.DeleteOptions{DryRun: s.dryRun(*w), Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
-			return nil, kubeError(err, "delete connector "+w.Namespace+"/"+w.Name)
-		}
-		if w.Mode == ModeCommit {
-			request.Remove = connector.ForGit(stored)
-			return s.commit(ctx, *w, request)
-		}
-		res := &Result{Mode: ModeApply, DryRun: w.DryRun, Deleted: !w.DryRun, Next: "muster disconnects the connector; a Secret it named stays"}
-		if w.DryRun {
-			res.Next = "re-run without dryRun to delete the connector; a Secret it names stays"
-		}
-		return res, nil
+		return s.deleteConnector(ctx, *w, caller, stored, request)
 	}
 	desired, kept, err := change(stored)
 	if err != nil {
@@ -370,15 +408,79 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	if err := connector.RefusePlainCredentials(connector.Headers(spec), kept); err != nil {
 		return nil, err
 	}
+	var credential *CredentialResult
+	if w.Credential != nil {
+		plan, err := s.planCredential(ctx, caller, *w, *w.Credential, stored)
+		if err != nil {
+			return nil, err
+		}
+		stop, view, err := s.landCredential(ctx, caller, *w, plan, desired, false, &request)
+		if stop != nil || err != nil {
+			return stop, err
+		}
+		credential = view
+	}
 	written, err := resource.Update(ctx, desired, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
 		return nil, kubeError(err, verb+" connector "+w.Namespace+"/"+w.Name)
 	}
 	if w.Mode == ModeCommit {
 		request.Write = connector.ForGit(desired)
-		return s.commit(ctx, *w, request)
+		res, err := s.commit(ctx, *w, request)
+		return withCredential(res, credential), err
 	}
-	return s.applied(*w, written)
+	res, err := s.applied(*w, written)
+	return withCredential(res, credential), err
+}
+
+// deleteConnector deletes stored, and the Secrets that go with it
+// (deletedSecrets): in mode apply as the caller, the Secrets' deletes checked
+// as dry runs before anything is deleted; in mode commit their files of the
+// pull request's directory go with the connector's.
+func (s *Service) deleteConnector(ctx context.Context, w Write, caller *kube.Clients, stored *unstructured.Unstructured, request gitops.Request) (*Result, error) {
+	secrets, kept, err := s.deletedSecrets(ctx, caller, stored)
+	if err != nil {
+		return nil, err
+	}
+	if w.Mode == ModeApply {
+		if secrets, err = deleteSecrets(ctx, caller, w.Namespace, secrets, []string{metav1.DryRunAll}); err != nil {
+			return nil, err
+		}
+	}
+	uid := stored.GetUID()
+	if err := caller.Dynamic.Resource(connector.GVR).Namespace(w.Namespace).Delete(ctx, w.Name, metav1.DeleteOptions{DryRun: s.dryRun(w), Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
+		return nil, kubeError(err, "delete connector "+w.Namespace+"/"+w.Name)
+	}
+	if w.Mode == ModeCommit {
+		request.Remove = connector.ForGit(stored)
+		request.RemoveSecrets = secrets
+		res, err := s.commit(ctx, w, request)
+		if res != nil {
+			res.Next = strings.TrimSpace(res.Next + "; " + secretsWords(secrets, kept, "the pull request removes the files of Secrets %s where the repository carries them"))
+		}
+		return res, err
+	}
+	res := &Result{Mode: ModeApply, DryRun: w.DryRun, Deleted: !w.DryRun, DeletedSecrets: secrets,
+		Next: "muster disconnects the connector; " + secretsWords(secrets, kept, "Secrets %s went with it")}
+	if w.DryRun {
+		res.Next = "re-run without dryRun to delete the connector; " + secretsWords(secrets, kept, "Secrets %s go with it")
+		return res, nil
+	}
+	if res.DeletedSecrets, err = deleteSecrets(ctx, caller, w.Namespace, secrets, nil); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// secretsWords says what happens to the Secrets of a deleted connector.
+func secretsWords(secrets []string, kept, deleted string) string {
+	switch {
+	case kept != "":
+		return kept
+	case len(secrets) == 0:
+		return "a Secret another connector names, or that credential-api did not write for a connector, stays"
+	}
+	return fmt.Sprintf(deleted, strings.Join(secrets, ", ")) + "; a Secret another connector names stays"
 }
 
 // applied is a write's answer in mode apply.

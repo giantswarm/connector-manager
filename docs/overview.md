@@ -12,8 +12,9 @@ Kubernetes API for every connector read and write, so the person's RBAC and the 
 policies decide. Validation is a server-side dry run as the person; connector-manager imports muster's
 API types and copies none of muster's rules.
 
-connector-manager's own ServiceAccount reads namespaces, Flux Kustomizations and GitRepositories. It
-writes no connector and has no access to Secrets.
+connector-manager's own ServiceAccount reads namespaces, Flux Kustomizations and GitRepositories,
+and opens credential-api operations. It writes no connector and has no access to Secrets: every
+Secret write, dry run and delete is the person's.
 
 A token that carries an actor (an RFC 8693 `act` claim) is refused on every endpoint: an agent
 reaches connector-manager only through muster, which asks the person before an agent's write.
@@ -32,14 +33,74 @@ they may create connectors there.
 
 ## Connector kinds and Secrets
 
-A connector has no authentication, a per-person OAuth sign-in, or a reference to an existing Secret:
-an API-key header (`headersFrom`), an OAuth client
-(`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange
-(`auth.tokenExchange.clientCredentialsSecretRef`). muster's admission policy checks that the person
-may `get` every Secret named. connector-manager never creates, reads or deletes a Secret: deleting a
-connector leaves the Secrets it named. A credential typed into a plain header value is refused, and
-`get` and `list` show every header value as `(hidden)`; an update that sends `(hidden)` back keeps the
-stored value.
+A connector has no authentication, a per-person OAuth sign-in through muster (`auth.type: oauth`,
+with muster's Client ID Metadata Document or a dynamic registration), or a stored key. Per-person
+OAuth is the default; a stored key is for a server that takes no sign-in:
+
+- an API key (`credential.type: apiKey`): muster sends the Secret's `api_key` as the header
+  `credential.header` (`spec.headersFrom`);
+- an OAuth client (`credential.type: oauthClient`) for an authorization server without Client ID
+  Metadata Documents or dynamic registration: the Secret's `client_id` and `client_secret`
+  (`spec.auth.authorizationServer.clientCredentialsSecretRef`); the spec carries `auth.type: oauth`
+  and `auth.authorizationServer`.
+
+Where a key may be sent is decided by Kubernetes RBAC on the objects that name it, the namespace
+being the trust boundary: muster's `mcpserver-secret-references` admission policy admits a Secret
+reference when the writer may `get` the Secret, or may `update` it in a namespace its
+`mcpServerSecretReferences.updateNamespaceSelector` selects. connector-manager copies none of
+that rule; the dry run as the person asks it.
+
+### Entering a value
+
+A value is entered only on credential-api's page, never in a call. `create_connector` or
+`update_connector` with a `credential` and no `credential.secret`:
+
+1. dry-runs, as the person, the Secret's write (a create of
+   `tenant-credential-connector-<connector>-<suffix>`, or an update for `rotate`) and the
+   connector's: a person who may not write Secrets in the namespace is refused (`forbidden`, "needs
+   an organization admin") before any page opens;
+2. opens a credential-api operation for the person, bound to the person, the OAuth client, the
+   tool and its arguments (never the MCP session), and answers with its page: from MCP 2026-07-28 an
+   `elicitation/create` input request of the tool result; for a 2025-11-25 client that declared URL
+   elicitation `-32042 URLElicitationRequiredError`, then `notifications/elicitation/complete` once
+   the value is saved; any other client gets a refusal without the page's URL, which would pass
+   through the model, telling the person to use a client with URL elicitation support or the Dev
+   Portal. REST answers `202` with `credential.elicitation`, for the portal to open;
+3. on the repeated call, once the person saved the value: in mode apply credential-api wrote the
+   Secret as the person, and the connector is written naming it; in mode commit the pull request
+   carries the connector and the SOPS-encrypted Secret credential-api made, checked first
+   (`sopsenc.InspectSecret`): its name, namespace, keys and recipients must be the operation's, or
+   the write is refused with `conflict`. The recipients are those the repository's `.sops.yaml`
+   names for the Secret's file, `<directory>/<secret>-secret.enc.yaml`.
+
+`dryRun` runs step 1 and opens no page. A cancelled operation is answered with `conflict`; a new
+`requestId` starts over.
+
+For an OAuth client, the answer and the page name the callback URL to register with the client:
+muster's OAuth proxy callback, `<muster url>/oauth/proxy/callback` (muster's
+`oauth.mcpClient.callbackPath`) for a connector of muster's namespace, and
+`<muster url>/oauth/ns/<namespace>/callback` for one of another namespace.
+
+### Existing Secrets, rotation and delete
+
+- `credential.secret` names an existing Secret of the namespace instead (keys `api_key`, or
+  `client_id` and `client_secret`): no page opens, admission decides. A spec may also name any
+  Secret itself in `headersFrom` or a `clientCredentialsSecretRef`.
+- `credential.rotate` enters a new value of the Secret the connector names (or of
+  `credential.secret`): credential-api's page lists every connector of the namespace naming it, asks
+  for every key they read, and each sends the new value from its next connection.
+- `delete_connector` deletes, as the person, each Secret of the namespace the connector names whose
+  name starts with `tenant-credential-connector-` and that no other connector of the namespace names
+  (listed as the person). The Secrets' deletes are dry-run before anything is deleted; a person who
+  may not delete them is refused. In mode commit the pull request removes their files from the
+  connector's directory where the repository carries them. Any other Secret stays.
+
+muster's own admission keeps organization connectors from muster's identities: outside muster's
+namespace, `family`, `auth.forwardToken`, `auth.forwardIdentity`, `auth.tokenExchange`,
+`auth.requiredAudiences`, `auth.type: sigv4` and an unlisted `auth.principalAudience` are refused.
+
+A credential typed into a plain header value is refused, and `get` and `list` show every header
+value as `(hidden)`; an update that sends `(hidden)` back keeps the stored value.
 
 `update_connector` replaces the spec and keeps the stored approval settings, `suspended` and
 `restartRequestedAt`. `suspend_connector` writes `spec.suspended`, `restart_connector`
@@ -97,4 +158,5 @@ HTTPRoute exposes `/api/v1/` only.
 ## Audit
 
 Every write, refused or not, is logged with the person (issuer and subject), the tool, the namespace,
-the connector, the mode and whether it was a dry run. No part of the spec is logged.
+the connector, the mode and whether it was a dry run. No part of the spec is logged, and no
+credential value reaches connector-manager.

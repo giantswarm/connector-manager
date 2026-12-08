@@ -10,6 +10,7 @@ import (
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/layout"
 	"github.com/giantswarm/gitops-commit/provenance"
+	"github.com/giantswarm/gitops-commit/sopsenc"
 	"github.com/giantswarm/gitops-commit/target"
 	"github.com/giantswarm/gitops-commit/target/flux"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -114,6 +115,13 @@ type Request struct {
 	// and the title; Summary opens the body; Tool names the tool in it.
 	Verb, Summary, Tool string
 	DryRun              bool
+	// Secrets are SOPS-encrypted v1 Secrets credential-api made, by Secret
+	// name: each lands as given in its secret file of the directory
+	// (layout.Encrypted), replacing the base's.
+	Secrets map[string][]byte
+	// RemoveSecrets are Secrets whose files of the directory go, where the
+	// base carries them.
+	RemoveSecrets []string
 }
 
 func (r Request) object() *unstructured.Unstructured {
@@ -173,7 +181,7 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		return nil, err
 	}
 	write := map[string][]byte{}
-	var remove []string
+	var remove, encrypted []string
 	if req.Write != nil {
 		raw, err := sigsyaml.Marshal(req.Write.Object)
 		if err != nil {
@@ -183,8 +191,22 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	} else {
 		remove = append(remove, file)
 	}
-	plan, err := layout.Build(ctx, remote, dir, write, remove)
+	for name, content := range req.Secrets {
+		path := dir.ObjectFile("Secret", name)
+		write[path] = content
+		encrypted = append(encrypted, path)
+	}
+	for _, name := range req.RemoveSecrets {
+		remove = append(remove, dir.ObjectFile("Secret", name))
+	}
+	var opts []layout.Option
+	if len(encrypted) > 0 {
+		opts = append(opts, layout.Encrypted(encrypted...), layout.ReplaceSecrets(encrypted...))
+	}
+	plan, err := layout.Build(ctx, remote, dir, write, remove, opts...)
 	switch {
+	case errors.Is(err, layout.ErrEncryptedFile):
+		return nil, fmt.Errorf("%w: connector %s/%s: credential-api's encrypted Secret does not fit %s: %w; nothing was written", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), loc.Repository, err)
 	case errors.Is(err, layout.ErrNotSecret):
 		// gitops-commit takes the connector's file for a secret file, where
 		// only v1 Secrets may go.
@@ -254,6 +276,44 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// Recipients are the age recipients the repository's .sops.yaml names for
+// the file of Secret secret beside the connector of req: those
+// credential-api encrypts the Secret for.
+func (c *Committer) Recipients(ctx context.Context, req Request, secret string) ([]string, error) {
+	gh, err := c.user(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if gh == nil || gh.Token == "" {
+		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
+	}
+	loc, err := c.locate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	remote, err := c.remote(gh.Token)
+	if err != nil {
+		return nil, c.commitError(err)
+	}
+	path := loc.directory().ObjectFile("Secret", secret)
+	config, err := remote.ReadFile(ctx, loc.Repository, loc.Branch, layout.SOPSConfigFile)
+	switch {
+	case errors.Is(err, forge.ErrFileNotFound) || (err == nil && config == nil):
+		return nil, fmt.Errorf("%w: %s has no %s, so a credential cannot be committed there encrypted: use mode apply", apperr.ErrConflict, loc.Repository, layout.SOPSConfigFile)
+	case err != nil:
+		return nil, c.commitError(err)
+	}
+	encryptor, err := sopsenc.New(config)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s of %s cannot be used: %v", apperr.ErrConflict, layout.SOPSConfigFile, loc.Repository, err)
+	}
+	recipients, err := encryptor.Recipients(path)
+	if err != nil || len(recipients) == 0 {
+		return nil, fmt.Errorf("%w: %s of %s names no age recipients for %s", apperr.ErrConflict, layout.SOPSConfigFile, loc.Repository, path)
+	}
+	return recipients, nil
 }
 
 // inDirectory refuses a change of a connector Flux applies from a file

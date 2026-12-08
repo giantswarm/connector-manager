@@ -5,6 +5,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-toolkit/httpx"
 
 	spec "github.com/giantswarm/connector-manager/api"
@@ -66,10 +68,35 @@ type writeRequest struct {
 	Mode      string          `json:"mode,omitempty"`
 	// Suspended is suspend's: true (the default) suspends, false resumes.
 	Suspended *bool `json:"suspended,omitempty"`
+	// Credential is create's and update's stored key.
+	Credential json.RawMessage `json:"credential,omitempty"`
+	// RequestID starts a new credential entry after one was cancelled or
+	// ended uncertain.
+	RequestID string `json:"requestId,omitempty"`
 }
 
 func (r writeRequest) write(name string) service.Write {
 	return service.Write{Namespace: r.Namespace, Name: name, Mode: r.Mode, DryRun: r.DryRun}
+}
+
+// credentialWrite is the write of create and update, its credential
+// included, with the credential operation it may open bound to the person,
+// the OAuth client, the route and the body.
+func (r writeRequest) credentialWrite(ctx context.Context, name, route string, body []byte) (context.Context, service.Write, error) {
+	w := r.write(name)
+	credential, err := connector.DecodeCredential(r.Credential)
+	if err != nil {
+		return ctx, w, err
+	}
+	if len(r.RequestID) > 128 {
+		return ctx, w, fmt.Errorf("%w: requestId must be at most 128 characters", apperr.ErrInvalid)
+	}
+	w.Credential = credential
+	clientID := ""
+	if user, ok := handler.UserInfoFromContext(ctx); ok && user != nil {
+		clientID = user.ClientID
+	}
+	return service.ContextWithRequest(ctx, route, string(body), clientID), w, nil
 }
 
 func (r writeRequest) spec() (connector.Spec, error) {
@@ -123,7 +150,7 @@ func (h *REST) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *REST) create(w http.ResponseWriter, r *http.Request) {
-	req, ok := h.decode(w, r)
+	req, body, ok := h.decodeBody(w, r)
 	if !ok {
 		return
 	}
@@ -132,12 +159,17 @@ func (h *REST) create(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	res, err := h.svc.Create(r.Context(), req.write(req.Name), s)
+	ctx, write, err := req.credentialWrite(r.Context(), req.Name, ToolCreateConnector, body)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	res, err := h.svc.Create(ctx, write, s)
 	h.writeResult(w, res, err, http.StatusCreated)
 }
 
 func (h *REST) update(w http.ResponseWriter, r *http.Request) {
-	req, ok := h.decode(w, r)
+	req, body, ok := h.decodeBody(w, r)
 	if !ok {
 		return
 	}
@@ -146,7 +178,13 @@ func (h *REST) update(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, err)
 		return
 	}
-	res, err := h.svc.Update(r.Context(), req.write(r.PathValue(argName)), s)
+	name := r.PathValue(argName)
+	ctx, write, err := req.credentialWrite(r.Context(), name, ToolUpdateConnector+"/"+name, body)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+	res, err := h.svc.Update(ctx, write, s)
 	h.writeResult(w, res, err, http.StatusOK)
 }
 
@@ -183,24 +221,35 @@ func (h *REST) restart(w http.ResponseWriter, r *http.Request) {
 	h.writeResult(w, res, err, http.StatusOK)
 }
 
-// decode reads a write's JSON body; an empty body is an empty request.
+// decode reads a write's JSON body; an empty body is an empty request. A
+// credential is create's and update's only.
 func (h *REST) decode(w http.ResponseWriter, r *http.Request) (writeRequest, bool) {
+	req, _, ok := h.decodeBody(w, r)
+	if ok && (len(req.Credential) > 0 || req.RequestID != "") {
+		h.writeError(w, fmt.Errorf("%w: only create and update take a credential", apperr.ErrInvalid))
+		return req, false
+	}
+	return req, ok
+}
+
+// decodeBody reads a write's JSON body, and answers it as read.
+func (h *REST) decodeBody(w http.ResponseWriter, r *http.Request) (writeRequest, []byte, bool) {
 	var req writeRequest
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
 		h.writeError(w, fmt.Errorf("%w: read body: %w", apperr.ErrInvalid, err))
-		return req, false
+		return req, nil, false
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
-		return req, true
+		return req, body, true
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		h.writeError(w, fmt.Errorf("%w: invalid JSON: %v", apperr.ErrInvalid, err))
-		return req, false
+		return req, nil, false
 	}
-	return req, true
+	return req, body, true
 }
 
 func (h *REST) writeResult(w http.ResponseWriter, res *service.Result, err error, status int) {
@@ -208,7 +257,10 @@ func (h *REST) writeResult(w http.ResponseWriter, res *service.Result, err error
 		h.writeError(w, err)
 		return
 	}
-	if res.DryRun || res.Mode == service.ModeCommit {
+	switch {
+	case res.Pending:
+		status = http.StatusAccepted
+	case res.DryRun || res.Mode == service.ModeCommit:
 		status = http.StatusOK
 	}
 	writeJSON(w, status, res)

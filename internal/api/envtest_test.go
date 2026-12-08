@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/mcp-oauth/handler"
@@ -49,6 +51,7 @@ import (
 const (
 	platformNS = "agent-platform"
 	orgNS      = "org-acme"
+	gitOrgNS   = "org-git"
 	unservedNS = "elsewhere"
 	orgLabel   = "agent-platform.giantswarm.io/organization"
 )
@@ -90,6 +93,7 @@ func (e envClients) Caller(ctx context.Context) (*kube.Clients, error) {
 type harness struct {
 	t       *testing.T
 	ctx     context.Context
+	svc     *service.Service
 	admin   dynamic.Interface
 	typed   kubernetes.Interface
 	mcp     *mcpserver.MCPServer
@@ -97,6 +101,9 @@ type harness struct {
 	remote  *forgetest.Remote
 	clients envClients
 	logs    *bytes.Buffer
+	// recipient is the age recipient the gitops repository's .sops.yaml
+	// names for its secret files, of a key pair made per run.
+	recipient string
 }
 
 var (
@@ -589,10 +596,13 @@ func newHarness(t *testing.T) *harness {
 	require.NoError(t, err)
 	h := &harness{t: t, ctx: ctx, admin: admin, typed: typed, remote: forgetest.NewRemote(), logs: &bytes.Buffer{}}
 
+	identity, err := age.GenerateHybridIdentity()
+	require.NoError(t, err)
+	h.recipient = identity.Recipient().String()
 	h.seedCluster()
 	clients := envClients{users: map[string]*kube.Clients{}}
 	for name, groups := range map[string][]string{
-		"outsider": nil, "viewer": nil, "editor": nil, "orgadmin": nil, "cluster-editor": nil, "connector-manager": nil,
+		"outsider": nil, "viewer": nil, "editor": nil, "orgadmin": nil, "orgeditor": nil, "gitadmin": nil, "cluster-editor": nil, "connector-manager": nil,
 	} {
 		user, err := env.AddUser(envtest.User{Name: name, Groups: groups}, cfg)
 		require.NoError(t, err)
@@ -602,7 +612,8 @@ func newHarness(t *testing.T) *harness {
 	h.clients = clients
 
 	h.remote.AddBranch(gitopsRepo, "main", map[string][]byte{
-		"platform/kustomization.yaml":                                []byte("resources:\n  - connector-manager\n"),
+		".sops.yaml":                  []byte("creation_rules:\n  - path_regex: .*(secret|credential).*\n    encrypted_regex: ^(data|stringData)$\n    age: " + h.recipient + "\n"),
+		"platform/kustomization.yaml": []byte("resources:\n  - connector-manager\n"),
 		"platform/connector-manager/kustomization.yaml":              []byte("resources:\n  - agent-platform.git-managed.yaml\n  - agent-platform.git-secrets.yaml\n"),
 		"platform/connector-manager/agent-platform.git-managed.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
 		// A secret file's path by its name, written before gitops-commit
@@ -621,7 +632,8 @@ func newHarness(t *testing.T) *harness {
 	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: orgLabel, Operator: metav1.LabelSelectorOpExists}}})
 	require.NoError(t, err)
 	svc := service.New(clients, service.Config{DefaultNamespace: platformNS, NamespaceSelector: selector}, slog.New(slog.NewJSONHandler(h.logs, nil))).WithCommitter(committer)
-	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"})
+	h.svc = svc
+	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"}, WithLifecycle(ctx))
 	mux := http.NewServeMux()
 	NewREST(svc, buildinfo.Info{Version: "test"}, nil).Register(mux)
 	h.rest = mux
@@ -652,6 +664,7 @@ func (h *harness) seedCluster() {
 	for name, nsLabels := range map[string]map[string]string{
 		platformNS:    {gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"},
 		orgNS:         {orgLabel: "acme"},
+		gitOrgNS:      {orgLabel: "git", gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"},
 		unservedNS:    nil,
 		"flux-system": nil,
 		"org-pending": fluxOrg("pending"),
@@ -678,6 +691,10 @@ func (h *harness) seedCluster() {
 	clusterRole("mcpserver-viewer", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"get", "list", "watch"}})
 	clusterRole("mcpserver-editor", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"create", "update", "patch", "delete"}},
 		rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create"}})
+	// An organization admin's Secret rights: write, never read.
+	clusterRole("secret-writer", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create", "update", "delete"}})
+	// An organization editor's: connectors only.
+	clusterRole("mcpserver-writer", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"create", "update", "patch", "delete"}})
 	clusterRole("kagi-key-reader", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"kagi-key"}, Verbs: []string{"get"}})
 	// connector-manager's own: namespaces and Flux objects, read only.
 	clusterRole("connector-manager", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "list"}},
@@ -702,6 +719,12 @@ func (h *harness) seedCluster() {
 	bind(unservedNS, "editor", "mcpserver-editor")
 	bind(orgNS, "orgadmin", "mcpserver-viewer")
 	bind(orgNS, "orgadmin", "mcpserver-editor")
+	bind(orgNS, "orgadmin", "secret-writer")
+	bind(orgNS, "orgeditor", "mcpserver-viewer")
+	bind(orgNS, "orgeditor", "mcpserver-writer")
+	bind(gitOrgNS, "gitadmin", "mcpserver-viewer")
+	bind(gitOrgNS, "gitadmin", "mcpserver-editor")
+	bind(gitOrgNS, "gitadmin", "secret-writer")
 	bind("", "cluster-editor", "mcpserver-viewer")
 	bind("", "cluster-editor", "mcpserver-editor")
 	bind("", "connector-manager", "connector-manager")
@@ -711,6 +734,7 @@ func (h *harness) seedCluster() {
 		"spec":     map[string]any{"path": "./platform", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "lab-gitops"}},
 		"status": map[string]any{"inventory": map[string]any{"entries": []any{
 			map[string]any{"id": "_" + platformNS + "__Namespace", "v": "v1"},
+			map[string]any{"id": "_" + gitOrgNS + "__Namespace", "v": "v1"},
 			map[string]any{"id": platformNS + "_git-managed_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 			map[string]any{"id": platformNS + "_git-secrets_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 		}}},
@@ -826,8 +850,18 @@ func (h *harness) seedCluster() {
 		})
 	}
 
-	// The policy muster's chart ships.
-	raw, err := os.ReadFile("testdata/policies/mcpserver-secret-references.yaml")
+	// The policies muster's chart ships.
+	files, err := filepath.Glob("testdata/policies/*.yaml")
+	require.NoError(t, err)
+	for _, file := range files {
+		h.applyPolicies(file)
+	}
+}
+
+// applyPolicies creates the admission policies and bindings of file.
+func (h *harness) applyPolicies(file string) {
+	t := h.t
+	raw, err := os.ReadFile(file) // #nosec G304 -- the test's own fixtures
 	require.NoError(t, err)
 	decoder := yaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
 	for {
@@ -883,7 +917,7 @@ func connectorObject(ns, name string, spec map[string]any) *unstructured.Unstruc
 // and the identity mcp-oauth would have validated.
 func (h *harness) as(user string) context.Context {
 	ctx := context.WithValue(h.ctx, userKey{}, user)
-	return handler.ContextWithUserInfo(ctx, &providers.UserInfo{Issuer: "https://dex.example.test", ID: user})
+	return handler.ContextWithUserInfo(ctx, &providers.UserInfo{Issuer: "https://dex.example.test", ID: user, ClientID: "muster"})
 }
 
 // tool calls an MCP tool as user and answers its text and whether it is an

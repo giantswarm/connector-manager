@@ -54,9 +54,10 @@ const specDescription = "A muster MCPServer spec: type (streamable-http or sse),
 
 // specKinds are the connector kinds create and update take, in their
 // descriptions.
-const specKinds = "Kinds: no auth; per-person OAuth sign-in (auth.type oauth); an existing Secret named for an API-key header (headersFrom), " +
-	"an OAuth client (auth.authorizationServer.clientCredentialsSecretRef) or token exchange (auth.tokenExchange.clientCredentialsSecretRef); " +
-	"you must be allowed to get it. A credential in a plain header value is refused. approval and restartRequestedAt are not written here."
+const specKinds = "Kinds: no auth; per-person OAuth through muster (auth.type oauth), the default; a stored key (credential): an API key sent as a header, " +
+	"or an OAuth client registered out of band. A person enters a key on credential-api's page, never in a call: the call answers with the page " +
+	"(URL elicitation) and lands when repeated after the save. Admission decides which Secrets a spec may name. " +
+	"A credential in a plain header value is refused."
 
 // Info is get_info's answer.
 type Info struct {
@@ -82,10 +83,18 @@ func WithToolPolicy(options toolpolicy.Options) Option {
 	return func(target *tools) { target.policy = options }
 }
 
+// WithLifecycle bounds the background work of the MCP server, the wait for a
+// credential's value before notifications/elicitation/complete: it ends with
+// ctx.
+func WithLifecycle(ctx context.Context) Option {
+	return func(target *tools) { target.credentials.lifecycle = ctx }
+}
+
 type tools struct {
-	policy toolpolicy.Options
-	svc    *service.Service
-	build  buildinfo.Info
+	policy      toolpolicy.Options
+	svc         *service.Service
+	build       buildinfo.Info
+	credentials *credentialTools
 }
 
 // readOnly annotates a tool that changes nothing; mcp-go defaults every tool
@@ -128,7 +137,7 @@ func writeArgs() mcp.ToolOption {
 // NewMCPServer builds the MCP server: the same operations as the REST API,
 // with the same answers.
 func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *mcpserver.MCPServer {
-	t := &tools{svc: svc, build: build, policy: toolpolicy.Options{MaxResultBytes: 128 * 1024}}
+	t := &tools{svc: svc, build: build, policy: toolpolicy.Options{MaxResultBytes: 128 * 1024}, credentials: &credentialTools{svc: svc, lifecycle: context.Background()}}
 	for _, option := range opts {
 		option(t)
 	}
@@ -138,8 +147,9 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions("Create, change, suspend, restart and remove the connectors muster serves (muster MCPServers), as you: your Kubernetes permissions decide. "+
 			"Call get_info first for the namespaces you may use. A connector managed in git is changed with mode commit, which opens a pull request as you. "+
-			"Credentials are never sent as arguments: a connector names an existing Secret."),
+			"Credentials are never sent as arguments: a person enters a key's value on credential-api's page, or a connector names an existing Secret."),
 	)...)
+	t.credentials.server = s
 
 	s.AddTool(mcp.NewTool(ToolGetInfo,
 		tooldescmcpgo.Describe("Report this server's build and tools, the namespaces you may read connectors in and those you may write.", ""),
@@ -164,21 +174,24 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.", specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		credentialArgs(),
 		writeArgs(),
 		write(false, false),
-	), t.create)
+	), t.credentials.run(t.create))
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
 		tooldescmcpgo.Describe("Replace a connector's spec, as you.",
 			"The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		credentialArgs(),
 		writeArgs(),
 		write(true, true),
-	), t.update)
+	), t.credentials.run(t.update))
 
 	s.AddTool(mcp.NewTool(ToolDeleteConnector,
-		tooldescmcpgo.Describe("Delete a connector, as you.", "A Secret the connector names stays."),
+		tooldescmcpgo.Describe("Delete a connector, as you.",
+			"A Secret credential-api wrote for a connector (tenant-credential-connector-...) that no other connector of the namespace names is deleted with it, as you; any other Secret stays."),
 		nameArg(), namespaceArg(),
 		writeArgs(),
 		write(true, true),
@@ -238,20 +251,20 @@ func (t *tools) get(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	return jsonResult(c)
 }
 
-func (t *tools) create(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (t *tools) create(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
 	w, spec, err := writeWithSpec(req)
 	if err != nil {
-		return errResult(err), nil
+		return nil, err
 	}
-	return writeResult(t.svc.Create(ctx, w, spec))
+	return t.svc.Create(ctx, w, spec)
 }
 
-func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
 	w, spec, err := writeWithSpec(req)
 	if err != nil {
-		return errResult(err), nil
+		return nil, err
 	}
-	return writeResult(t.svc.Update(ctx, w, spec))
+	return t.svc.Update(ctx, w, spec)
 }
 
 func (t *tools) deleteConnector(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -309,6 +322,9 @@ func writeWithSpec(req mcp.CallToolRequest) (service.Write, connector.Spec, erro
 	spec, ok := req.GetArguments()[argSpec].(map[string]any)
 	if !ok {
 		return w, nil, fmt.Errorf("%w: spec is required, a JSON object (a muster MCPServer spec)", apperr.ErrInvalid)
+	}
+	if w.Credential, err = credentialOf(req); err != nil {
+		return w, nil, err
 	}
 	return w, spec, nil
 }

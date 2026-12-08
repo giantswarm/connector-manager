@@ -34,6 +34,24 @@
         "clusterID": {
             "type": "string"
         },
+        "credentials": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "apiURL": {
+                    "type": "string",
+                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled`, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in."
+                },
+                "audience": {
+                    "type": "string",
+                    "description": "Audience of the projected ServiceAccount token connector-manager sends to credential-api: credential-api's `audience`."
+                },
+                "expirationSeconds": {
+                    "type": "integer",
+                    "description": "Lifetime of that token, in seconds; the kubelet renews it before it expires."
+                }
+            }
+        },
         "externalDNSIP": {
             "type": "string"
         },
@@ -255,6 +273,14 @@
                             "type": "string"
                         }
                     }
+                },
+                "oauthCallbackPath": {
+                    "type": "string",
+                    "description": "muster's `oauth.mcpClient.callbackPath`: the callback of the connectors of muster's namespace. A connector of another namespace signs in through `/oauth/ns/<namespace>/callback`."
+                },
+                "url": {
+                    "type": "string",
+                    "description": "muster's public URL (its `oauth.mcpClient.publicUrl`): the callback URL an OAuth client registers starts with it. Empty: answers name no callback URL."
                 }
             }
         },
@@ -283,6 +309,38 @@
                 "allowEgressHTTPS": {
                     "type": "boolean",
                     "description": "Egress to the Kubernetes API, the OpenID Provider's JWKS, muster's broker and GitHub (TCP 443 and 6443)."
+                },
+                "credentialAPI": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "peers": {
+                            "type": "array",
+                            "description": "Peers of credential-api's pods, admitted for egress when `credentials.apiURL` is set.",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "ipBlock": {
+                                        "type": "object",
+                                        "additionalProperties": true
+                                    },
+                                    "namespaceSelector": {
+                                        "type": "object",
+                                        "additionalProperties": true
+                                    },
+                                    "podSelector": {
+                                        "type": "object",
+                                        "additionalProperties": true
+                                    }
+                                }
+                            }
+                        },
+                        "port": {
+                            "type": "integer",
+                            "description": "credential-api's container port."
+                        }
+                    }
                 },
                 "enabled": {
                     "type": "boolean"

@@ -56,6 +56,17 @@ spec:
             {{- end }}
             - --github-api-url={{ .Values.github.apiURL }}
             {{- end }}
+            {{- with .Values.credentials.apiURL }}
+            {{- if not $.Values.oauth.enabled }}
+            {{- fail "credentials.apiURL requires oauth.enabled: the person who enters a key is the caller" }}
+            {{- end }}
+            - {{ printf "--credential-api-url=%s" . | quote }}
+            - --credential-api-token-file=/var/run/secrets/connector-manager/credential-api/token
+            {{- end }}
+            {{- with .Values.muster.url }}
+            - {{ printf "--muster-url=%s" . | quote }}
+            {{- end }}
+            - {{ printf "--muster-oauth-callback-path=%s" .Values.muster.oauthCallbackPath | quote }}
             {{- if .Values.logging.verbose }}
             - --verbose
             {{- end }}
@@ -97,7 +108,7 @@ spec:
               port: http
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.oauth.idp.caSecret.name $githubExchange }}
+          {{- if or .Values.oauth.idp.caSecret.name $githubExchange .Values.credentials.apiURL }}
           volumeMounts:
             {{- if .Values.oauth.idp.caSecret.name }}
             - name: idp-ca
@@ -114,8 +125,13 @@ spec:
               readOnly: true
             {{- end }}
             {{- end }}
+            {{- if .Values.credentials.apiURL }}
+            - name: credential-api-token
+              mountPath: /var/run/secrets/connector-manager/credential-api
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if or .Values.oauth.idp.caSecret.name $githubExchange }}
+      {{- if or .Values.oauth.idp.caSecret.name $githubExchange .Values.credentials.apiURL }}
       volumes:
         {{- with .Values.oauth.idp.caSecret.name }}
         - name: idp-ca
@@ -131,5 +147,14 @@ spec:
           secret:
             secretName: {{ . }}
         {{- end }}
+        {{- end }}
+        {{- if .Values.credentials.apiURL }}
+        - name: credential-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.credentials.audience | quote }}
+                  expirationSeconds: {{ .Values.credentials.expirationSeconds }}
+                  path: token
         {{- end }}
       {{- end }}
