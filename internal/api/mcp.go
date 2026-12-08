@@ -82,13 +82,6 @@ func WithToolPolicy(options toolpolicy.Options) Option {
 	return func(target *tools) { target.policy = options }
 }
 
-// WithLifecycle bounds the background work of the MCP server, the wait for a
-// credential's value before notifications/elicitation/complete: it ends with
-// ctx.
-func WithLifecycle(ctx context.Context) Option {
-	return func(target *tools) { target.credentials.lifecycle = ctx }
-}
-
 type tools struct {
 	policy      toolpolicy.Options
 	svc         *service.Service
@@ -136,7 +129,7 @@ func writeArgs() mcp.ToolOption {
 // NewMCPServer builds the MCP server: the same operations as the REST API,
 // with the same answers.
 func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *mcpserver.MCPServer {
-	t := &tools{svc: svc, build: build, policy: toolpolicy.Options{MaxResultBytes: 128 * 1024}, credentials: &credentialTools{svc: svc, lifecycle: context.Background()}}
+	t := &tools{svc: svc, build: build, policy: toolpolicy.Options{MaxResultBytes: 128 * 1024}, credentials: &credentialTools{svc: svc}}
 	for _, option := range opts {
 		option(t)
 	}
@@ -148,7 +141,6 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			"Call get_info first for the namespaces you may use. A connector managed in git is changed with mode commit, which opens a pull request as you. "+
 			"Credentials are never sent as arguments: a connector names an existing Secret, or a Secret reference without a name has a person enter a new key on credential-api's page."),
 	)...)
-	t.credentials.server = s
 
 	s.AddTool(mcp.NewTool(ToolGetInfo,
 		tooldescmcpgo.Describe("Report this server's build and tools, the namespaces you may read connectors in and those you may write.", ""),

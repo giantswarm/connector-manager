@@ -439,9 +439,10 @@ func TestEnvtestCredentials(t *testing.T) {
 
 // TestEnvtestCredentialElicitation is the shape of a pending value for each
 // protocol revision: an input request of the tool result from 2026-07-28,
-// -32042 URLElicitationRequiredError and then notifications/elicitation/complete
-// for a 2025-11-25 client that declared URL elicitation, and a refusal with
-// the page's link for any other.
+// whose URL mode params carry no elicitationId; -32042
+// URLElicitationRequiredError, whose elicitations carry one, for a 2025-11-25
+// client that declared URL elicitation; and a refusal without the page's link
+// for any other. The client repeats the call once the value is saved.
 func TestEnvtestCredentialElicitation(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS not set; run via `make test-envtest`")
@@ -465,7 +466,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		params := request["params"].(map[string]any)
 		assert.Equal(t, "url", params["mode"])
 		assert.Equal(t, op.status.URL, params["url"])
-		assert.Equal(t, op.status.ID, params["elicitationId"])
+		assert.NotContains(t, params, "elicitationId", "2026-07-28 removed elicitationId from URL mode params")
 
 		declined := modernMeta(true)
 		declined["inputResponses"] = map[string]any{credentialInputPrefix + op.status.ID: map[string]any{"action": "decline"}}
@@ -481,8 +482,8 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		h.get(orgNS, "modern")
 	})
 
-	t.Run("2025-11-25 with URL elicitation: -32042, then the completion notification", func(t *testing.T) {
-		session, ctx := h.legacySession(mcp.ProtocolVersion20251125, true)
+	t.Run("2025-11-25 with URL elicitation: -32042, then the repeated call writes", func(t *testing.T) {
+		_, ctx := h.legacySession(mcp.ProtocolVersion20251125, true)
 		response := h.rawCall(ctx, toolCall(ToolCreateConnector, args("legacy"), nil))
 		refusal := response["error"].(map[string]any)
 		require.EqualValues(t, mcp.URL_ELICITATION_REQUIRED, refusal["code"])
@@ -493,39 +494,10 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		assert.Equal(t, op.status.ID, elicitations[0].(map[string]any)["elicitationId"])
 
 		api.save(t, "orgadmin", op.status.ID, saveOptions{})
-		select {
-		case notification := <-session.ch:
-			raw, err := json.Marshal(notification)
-			require.NoError(t, err)
-			assert.Contains(t, string(raw), "notifications/elicitation/complete")
-			assert.Contains(t, string(raw), op.status.ID)
-		case <-time.After(10 * time.Second):
-			t.Fatal("no notifications/elicitation/complete")
-		}
-		response = h.rawCall(ctx, toolCall(ToolCreateConnector, args("legacy"), nil))
+		_, reconnected := h.legacySession(mcp.ProtocolVersion20251125, true)
+		response = h.rawCall(reconnected, toolCall(ToolCreateConnector, args("legacy"), nil))
 		require.Nil(t, response["error"], response)
 		h.get(orgNS, "legacy")
-	})
-
-	t.Run("2025-11-25: a session that repeats the pending call gets its own completion notification", func(t *testing.T) {
-		first, firstCtx := h.legacySession(mcp.ProtocolVersion20251125, true)
-		second, secondCtx := h.legacySession(mcp.ProtocolVersion20251125, true)
-		for _, ctx := range []context.Context{firstCtx, secondCtx} {
-			response := h.rawCall(ctx, toolCall(ToolCreateConnector, args("reconnected"), nil))
-			require.EqualValues(t, mcp.URL_ELICITATION_REQUIRED, response["error"].(map[string]any)["code"])
-		}
-		op := api.latest(t)
-		api.save(t, "orgadmin", op.status.ID, saveOptions{})
-		for _, session := range []*legacySession{first, second} {
-			select {
-			case notification := <-session.ch:
-				raw, err := json.Marshal(notification)
-				require.NoError(t, err)
-				assert.Contains(t, string(raw), op.status.ID)
-			case <-time.After(10 * time.Second):
-				t.Fatal("no notifications/elicitation/complete")
-			}
-		}
 	})
 
 	t.Run("without URL elicitation: a refusal without the page's URL, pointing to a client with URL elicitation or the Dev Portal", func(t *testing.T) {

@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync"
-	"time"
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -22,11 +20,6 @@ const argRequestID = "requestId"
 // credentialInputPrefix starts the key of a credential's input request.
 const credentialInputPrefix = "credential_" // #nosec G101 -- an input request key prefix, not a credential
 
-// credentialWatchTimeout bounds how long a session waits for a person to save
-// a credential-api operation before no completion is sent: an operation's
-// lifetime.
-const credentialWatchTimeout = 15 * time.Minute
-
 // requestIDArg is the requestId argument of create_connector and
 // update_connector.
 func requestIDArg() mcp.ToolOption {
@@ -36,12 +29,7 @@ func requestIDArg() mcp.ToolOption {
 // credentialTools answers the writes that may need a person to enter a
 // credential's value on credential-api's page.
 type credentialTools struct {
-	svc       *service.Service
-	server    *mcpserver.MCPServer
-	lifecycle context.Context
-	// watches are the sessions and elicitation IDs whose completion a
-	// goroutine awaits: a session that repeats the call gets its own.
-	watches sync.Map
+	svc *service.Service
 }
 
 // run answers a write that may wait for a credential's value: fn opens, or
@@ -49,11 +37,14 @@ type credentialTools struct {
 // person, the OAuth client, the tool and its arguments, never to the MCP
 // session. A client that declared URL elicitation gets the operation's page
 // as one: from protocol 2026-07-28 as an input request of the tool result,
-// before as -32042 URLElicitationRequiredError, followed by
-// notifications/elicitation/complete once the person saved it. Any other
-// client is refused without the page's URL, which would pass through the
-// model: the person uses a client with URL elicitation or the Dev Portal. The client repeats
-// the call once the value is saved, and the write lands.
+// whose URL mode params carry no elicitationId; before as -32042
+// URLElicitationRequiredError, whose elicitations must carry one. Either way
+// the client repeats the call once the value is saved, the operation is found
+// again from the server's own records, and the write lands; no
+// notifications/elicitation/complete is sent (a MAY in 2025-11-25, removed in
+// 2026-07-28). Any other client is refused without the page's URL, which
+// would pass through the model: the person uses a client with URL
+// elicitation or the Dev Portal.
 func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*service.Result, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if value, present := req.GetArguments()[argRequestID]; present {
@@ -95,17 +86,14 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 			return mcp.NewToolResultError(refusal + " This client declared no URL elicitation, so it cannot open credential-api's page for you; nothing was written. " +
 				"Repeat the call from a client with URL elicitation support, or make the change in the Dev Portal."), nil
 		}
-		elicitation := mcp.ElicitationParams{Mode: mcp.ElicitationModeURL, Message: pending.Message, URL: pending.URL, ElicitationID: pending.ElicitationID}
+		elicitation := mcp.ElicitationParams{Mode: mcp.ElicitationModeURL, Message: pending.Message, URL: pending.URL}
 		if mcp.IsModernProtocol(mcpserver.RequestProtocolVersion(ctx)) {
 			return mcpserver.NewInputRequestBuilder("").Elicit(credentialInputPrefix+pending.ElicitationID, elicitation).ToolResult(), nil
 		}
-		c.notifyComplete(ctx, pending.ElicitationID)
+		elicitation.ElicitationID = pending.ElicitationID
 		return nil, mcp.URLElicitationRequiredError{Elicitations: []mcp.ElicitationParams{elicitation}}
 	}
 }
-
-// watchKey is a completion a session awaits.
-type watchKey struct{ session, elicitationID string }
 
 // pendingElicitation is the elicitation res waits on, nil when it waits on
 // none.
@@ -128,27 +116,4 @@ func clientSupportsURLElicitation(ctx context.Context) bool {
 		capabilities = &declared
 	}
 	return capabilities != nil && capabilities.Elicitation != nil && capabilities.Elicitation.URL != nil
-}
-
-// notifyComplete sends notifications/elicitation/complete for elicitationID
-// to the session in ctx, the one that received the URL elicitation, once the
-// person saved credential-api's operation, so that the client may repeat the
-// call (MCP 2025-11-25, client/elicitation).
-func (c *credentialTools) notifyComplete(ctx context.Context, elicitationID string) {
-	session := mcpserver.ClientSessionFromContext(ctx)
-	if session == nil || c.server == nil {
-		return
-	}
-	key := watchKey{session: session.SessionID(), elicitationID: elicitationID}
-	if _, active := c.watches.LoadOrStore(key, struct{}{}); active {
-		return
-	}
-	go func() {
-		defer c.watches.Delete(key)
-		watch, cancel := context.WithTimeout(c.lifecycle, credentialWatchTimeout)
-		defer cancel()
-		if c.svc.AwaitCredentialOperation(watch, elicitationID) {
-			_ = c.server.SendElicitationComplete(watch, session, elicitationID)
-		}
-	}()
 }

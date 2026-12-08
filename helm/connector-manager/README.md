@@ -57,7 +57,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | networkPolicy.musterPeers | list | `[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"muster"}}}]` | Peers admitted to the MCP port: muster's pods. |
 | networkPolicy.gatewayPeers | list | `[]` | Peers admitted to the REST port: the gateway in front of the HTTPRoute. |
 | networkPolicy.allowEgressHTTPS | bool | `true` | Egress to the Kubernetes API, the OpenID Provider's JWKS, muster's broker and GitHub (TCP 443 and 6443). |
-| networkPolicy.credentialAPI.peers | list | `[{"namespaceSelector":{},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"credential-api"}}}]` | Peers of credential-api's pods, admitted for egress when `credentials.apiURL` is set. |
+| networkPolicy.credentialAPI.peers | list | `[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"agent-platform-credential-api"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"credential-api"}}}]` | Peers of credential-api's pods, admitted for egress when `credentials.apiURL` is set: by default credential-api in its agent-platform namespace. |
 | networkPolicy.credentialAPI.port | int | `8080` | credential-api's container port. |
 | httpRoute.enabled | bool | `false` | Expose the REST API (`/api/v1` only) through a Gateway API HTTPRoute. The MCP endpoint is never exposed. |
 | httpRoute.parentRefs | list | `[]` |  |
