@@ -705,7 +705,8 @@ func newHarness(t *testing.T) *harness {
 		".sops.yaml":                  []byte("creation_rules:\n  - path_regex: .*(secret|credential).*\n    encrypted_regex: ^(data|stringData)$\n    age: " + h.recipient + "\n"),
 		"platform/kustomization.yaml": []byte("resources:\n  - connector-manager\n"),
 		"platform/connector-manager/kustomization.yaml": []byte("resources:\n  - agent-platform.git-managed.yaml\n  - agent-platform.git-secrets.yaml\n" +
-			"  - agent-platform.drifted.yaml\n  - agent-platform.misfiled.yaml\n  - agent-platform.doubled.yaml\n  - agent-platform.broken.yaml\n  - agent-platform.templated.yaml\n"),
+			"  - agent-platform.drifted.yaml\n  - agent-platform.misfiled.yaml\n  - agent-platform.doubled.yaml\n  - agent-platform.broken.yaml\n  - agent-platform.templated.yaml\n" +
+			"  - org-git.ledger.yaml\n"),
 		"platform/connector-manager/agent-platform.git-managed.yaml": []byte(inGit("git-managed", "https://git.example.com/mcp")),
 		// A secret file's path by its name, written before gitops-commit
 		// refused anything but Secrets there.
@@ -721,6 +722,8 @@ func newHarness(t *testing.T) *harness {
 		// spec.postBuild.substitute fills in.
 		"platform/connector-manager/agent-platform.broken.yaml":    []byte(inGit("broken", "https://broken.example.com/mcp") + "  urll: typo\n"),
 		"platform/connector-manager/agent-platform.templated.yaml": []byte(inGit("templated", "${TEMPLATED_URL}")),
+		// A connector of an organization, whose key a person enters.
+		"platform/connector-manager/org-git.ledger.yaml": []byte(strings.Replace(inGit("ledger", "https://ledger.example.com/mcp"), "namespace: "+platformNS, "namespace: "+gitOrgNS, 1)),
 		// The directory of the Kustomization pinned, which sets
 		// spec.targetNamespace: the file leaves the namespace out.
 		"pinned/kustomization.yaml":                           []byte("resources:\n  - connector-manager\n"),
@@ -850,6 +853,7 @@ func (h *harness) seedCluster() {
 			map[string]any{"id": platformNS + "_doubled_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 			map[string]any{"id": platformNS + "_broken_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 			map[string]any{"id": platformNS + "_templated_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
+			map[string]any{"id": gitOrgNS + "_ledger_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 		}}},
 	})
 	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
@@ -951,6 +955,10 @@ func (h *harness) seedCluster() {
 	h.apply(connector.GVR, platformNS, map[string]any{
 		"metadata": map[string]any{"name": "git-secrets", "labels": flux("flux")},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://git.example.com/mcp"},
+	})
+	h.apply(connector.GVR, gitOrgNS, map[string]any{
+		"metadata": map[string]any{"name": "ledger", "labels": flux("flux")},
+		"spec":     map[string]any{"type": "streamable-http", "url": "https://ledger.example.com/mcp"},
 	})
 	h.apply(connector.GVR, platformNS, map[string]any{
 		"metadata": map[string]any{"name": "forged", "labels": flux("forged")},

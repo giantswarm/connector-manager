@@ -434,13 +434,15 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		}
 	}
 	// The dry run checks the connector of the file in git, changed, at the
-	// stored object's version. A spec that still holds ${...} is not what
-	// Flux applies: Flux fills it in from its Kustomization's
-	// spec.postBuild.substitute, and the stored object is the connector it
-	// filled in, so the change is checked on that.
+	// stored object's version. A spec that suspend or restart keeps from git
+	// and that still holds ${...} is not what Flux applies: Flux fills it in
+	// from its Kustomization's spec.postBuild.substitute, and the stored
+	// object is the connector it filled in, so the change is checked on that.
+	// An update replaces the spec with the caller's, which is checked as it
+	// is sent (with a new Secret's name that newSecret filled in).
 	check, what := desired, verb+" connector "+w.Namespace+"/"+w.Name
 	switch {
-	case inGit != nil && placeholders(desired):
+	case inGit != nil && tool != "update_connector" && placeholders(desired):
 		if check, _, err = change(stored); err != nil {
 			return nil, err
 		}

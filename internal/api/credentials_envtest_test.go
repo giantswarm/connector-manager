@@ -364,6 +364,24 @@ func TestEnvtestCredentials(t *testing.T) {
 		assert.True(t, h.secretExists(orgNS, searchSecret), "connector search still names it")
 	})
 
+	t.Run("an update in mode commit whose spec holds ${...} lands the new key's Secret in the pull request", func(t *testing.T) {
+		spec := apiKeySpec("X-API-Key", "")
+		spec["description"] = "${LEDGER_TEAM}"
+		args := map[string]any{"name": "ledger", "namespace": gitOrgNS, "spec": spec, "mode": service.ModeCommit}
+		_, isErr := h.tool("gitadmin", ToolUpdateConnector, args)
+		require.True(t, isErr)
+		op := api.latest(t)
+		assert.Equal(t, client.ModeCommit, op.request.Mode)
+
+		name := api.save(t, "gitadmin", op.status.ID, saveOptions{})
+		text, isErr := h.tool("gitadmin", ToolUpdateConnector, args)
+		require.False(t, isErr, text)
+		assert.Equal(t, name, h.result(text).Credential.SecretName)
+		file := h.prFile(gitopsRepo, "platform/connector-manager/org-git.ledger.yaml")
+		assert.Contains(t, file, "name: "+name)
+		assert.Contains(t, file, "${LEDGER_TEAM}")
+	})
+
 	t.Run("an editor who may not write Secrets is refused by the dry run, before any page opens", func(t *testing.T) {
 		before := api.count()
 		text, isErr := h.tool("orgeditor", ToolCreateConnector, map[string]any{"name": "sneaky", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")})

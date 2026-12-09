@@ -123,9 +123,10 @@ type Request struct {
 	Secrets map[string][]byte
 	// Revision is the commit of the base branch that InGit read the
 	// connector's file at, which Write changes: Commit reads and plans at it
-	// (layout.AtRevision), and the pull request's branch starts there, so a
-	// change the base got since is a conflict in the pull request, never
-	// reverted by it. Empty: the base branch's head.
+	// (layout.AtRevision), refuses with ErrConflict when the base moved on
+	// before the pull request is written, and the pull request's branch
+	// starts there, so a change the base gets meanwhile is a conflict in the
+	// pull request, never reverted by it. Empty: the base branch's head.
 	Revision string
 }
 
@@ -256,6 +257,20 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	}
 	if req.DryRun || !plan.Changed() {
 		return res, nil
+	}
+	if req.Revision != "" {
+		// The pull request's branch may exist from an earlier call, cut from
+		// a later head of the base: the files planned at Revision would
+		// revert on it what the base changed since. While the base is still
+		// at Revision, no branch holds a later commit of it.
+		head, err := remote.Head(ctx, loc.Repository, loc.Branch)
+		if err != nil {
+			return nil, c.commitError(err)
+		}
+		if head != req.Revision {
+			return nil, fmt.Errorf("%w: connector %s/%s: %s of %s moved from %s to %s since connector-manager read the connector's file; nothing was written: call again",
+				apperr.ErrConflict, namespace, obj.GetName(), loc.Branch, loc.Repository, req.Revision, head)
+		}
 	}
 	title := fmt.Sprintf("feat(connector-manager): %s connector %s/%s", req.Verb, namespace, obj.GetName())
 	prs, err := forge.Open(ctx, remote, forge.Request{Branch: branch, Title: title, Body: body(req, gh.Login, res)}, []forge.Change{plan.Change()})

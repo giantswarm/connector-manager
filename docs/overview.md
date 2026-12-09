@@ -115,16 +115,19 @@ Every write takes `dryRun` and `mode`.
   from Flux only; the caller cannot name a repository. A change of a connector that has a file in
   git (`update_connector`, `suspend_connector`, `restart_connector`) starts from that file, as the
   head of the base branch holds it, not from the live object: the pull request changes only what
-  the call changes, every other field stays as git has it, and its branch starts at that commit, so
-  a change the base got since is a conflict in the pull request, never reverted. The dry run checks
-  the file's connector with the change; a spec that holds `${...}`, which Flux fills in from the
-  Kustomization's `spec.postBuild.substitute`, is checked with the change on the live connector
-  instead. A file at the connector's path that does not hold it alone (one `MCPServer` of its
-  namespace and name; the namespace may be left out when the Kustomization's `spec.targetNamespace`
-  sets it) is refused with `conflict`. A connector without a file, written live, goes to git as the
-  live object holds it. A Kustomization whose `spec.targetNamespace` would move the connector out of
-  its namespace is refused with `invalid_request`. A write, and its dry run, into the directory of a
-  Kustomization that sets `spec.postBuild.substituteFrom` is
+  the call changes, and every other field stays as git has it. If the base moves on before the pull
+  request is written, the call is refused with `conflict`: call again. The branch starts at the
+  commit that was read, so a change the base gets after that check is a conflict in the pull
+  request, never reverted. The dry run checks the file's connector with the change. For
+  `suspend_connector` and `restart_connector`, a spec in git that holds `${...}`, which Flux fills in
+  from the Kustomization's `spec.postBuild.substitute`, is checked with the change on the live
+  connector instead; the file keeps the `${...}`. A file at the connector's path that does not hold
+  it alone (one `MCPServer` of its namespace and name; the namespace may be left out when the
+  Kustomization's `spec.targetNamespace` sets it) is refused with `conflict`. A connector without a
+  file, written live, goes to git as the live object holds it. A Kustomization whose
+  `spec.targetNamespace` would move the connector out of its namespace is refused with
+  `invalid_request`. A write, and its dry run, into the directory of a Kustomization that sets
+  `spec.postBuild.substituteFrom` is
   refused with `invalid_request` before anything is written: Flux fills each `${...}` in the files
   with values from ConfigMaps or Secrets that the person may not read, and muster sends the result
   to the connector's server. Inline `spec.postBuild.substitute` values are allowed, and a delete is
