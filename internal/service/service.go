@@ -293,8 +293,7 @@ func withCredential(res *Result, credential *CredentialResult) *Result {
 }
 
 // Update replaces a connector's spec; the approval settings, the suspension
-// and the restart request keep their stored values, in mode commit those of
-// the connector's file in git (modify).
+// and the restart request keep their stored values.
 func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
 	defer func() { s.audit(ctx, "update_connector", w, err) }()
 	if spec == nil {
@@ -348,9 +347,9 @@ func (s *Service) Delete(ctx context.Context, w Write) (res *Result, err error) 
 
 // modify is a change of a stored connector: change makes the new object and
 // names the stored headers it keeps unchanged; nil deletes it. In mode commit
-// change gets the connector as its file in git holds it, when one does. tool
-// names the tool in the pull request, verb the change in its branch, title in
-// its summary.
+// a suspension or restart changes the connector as its file in git holds it,
+// when one does. tool names the tool in the pull request, verb the change in
+// its branch, title in its summary.
 func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string, change func(*unstructured.Unstructured) (*unstructured.Unstructured, []string, error)) (*Result, error) {
 	prepared, err := s.prepare(*w)
 	if err != nil {
@@ -398,12 +397,13 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		}
 		return res, nil
 	}
-	// Mode commit changes the connector that its file in git holds, at the
-	// commit it was read at: a field that the live object holds otherwise
-	// stays as git has it.
+	// In mode commit a suspension or restart changes the connector that its
+	// file in git holds, at the commit it was read at: a field that the live
+	// object holds otherwise stays as git has it. An update writes the stored
+	// connector with the caller's spec.
 	base := stored
 	var inGit *unstructured.Unstructured
-	if w.Mode == ModeCommit {
+	if w.Mode == ModeCommit && tool != "update_connector" {
 		read := request
 		read.Write = stored
 		if inGit, request.Revision, err = s.committer.InGit(ctx, read); err != nil {
@@ -434,15 +434,13 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		}
 	}
 	// The dry run checks the connector of the file in git, changed, at the
-	// stored object's version. A spec that suspend or restart keeps from git
-	// and that still holds ${...} is not what Flux applies: Flux fills it in
-	// from its Kustomization's spec.postBuild.substitute, and the stored
-	// object is the connector it filled in, so the change is checked on that.
-	// An update replaces the spec with the caller's, which is checked as it
-	// is sent (with a new Secret's name that newSecret filled in).
+	// stored object's version. A spec in git that still holds ${...} is not
+	// what Flux applies: Flux fills it in from its Kustomization's
+	// spec.postBuild.substitute, and the stored object is the connector it
+	// filled in, so the change is checked on that.
 	check, what := desired, verb+" connector "+w.Namespace+"/"+w.Name
 	switch {
-	case inGit != nil && tool != "update_connector" && placeholders(desired):
+	case inGit != nil && placeholders(desired):
 		if check, _, err = change(stored); err != nil {
 			return nil, err
 		}

@@ -177,7 +177,7 @@ func Replace(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Un
 		want, sent := content[field]
 		have, stays := old[field]
 		if sent && (!stays || !reflect.DeepEqual(want, normalize(have))) {
-			return nil, nil, fmt.Errorf("%w: spec.%s: %s; send it as the connector stores it (in mode commit, as its file in git holds it) or leave it out", apperr.ErrInvalid, field, why)
+			return nil, nil, fmt.Errorf("%w: spec.%s: %s; send it unchanged or leave it out", apperr.ErrInvalid, field, why)
 		}
 		delete(content, field)
 		if stays {
@@ -192,7 +192,7 @@ func Replace(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Un
 			}
 			value, ok := oldHeaders[name]
 			if !ok {
-				return nil, nil, fmt.Errorf("%w: header %s is sent as %s, but the connector stores no such header (in mode commit, its file in git holds none): give its value or leave the header out", apperr.ErrInvalid, name, Hidden)
+				return nil, nil, fmt.Errorf("%w: header %s is sent as %s, but the connector stores no such header: give its value", apperr.ErrInvalid, name, Hidden)
 			}
 			headers[name] = value
 			kept = append(kept, name)

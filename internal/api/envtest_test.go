@@ -318,26 +318,20 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.NotEqual(t, "from the portal", h.get(platformNS, "git-managed").Object["spec"].(map[string]any)["description"], "nothing changed live")
 	})
 
-	t.Run("a change in mode commit starts from the connector's file in git, so what differs live does not go into git", func(t *testing.T) {
+	t.Run("a suspension or restart in mode commit starts from the connector's file in git, so what differs live does not go into git", func(t *testing.T) {
 		const file = "platform/connector-manager/agent-platform.drifted.yaml"
 		const gitURL = "https://drifted-in-git.example.com/mcp"
-		updated := plainSpec()
-		updated["description"] = "from the portal"
 		for _, row := range []struct {
 			tool string
-			args map[string]any
 			want map[string]any
 			// stamped is the field the tool sets to the time of the call.
 			stamped string
 		}{
 			{tool: ToolSuspendConnector, want: map[string]any{"type": "streamable-http", "url": gitURL, "suspended": true}},
 			{tool: ToolRestartConnector, want: map[string]any{"type": "streamable-http", "url": gitURL}, stamped: "restartRequestedAt"},
-			{tool: ToolUpdateConnector, args: map[string]any{"spec": updated}, want: updated},
 		} {
 			t.Run(row.tool, func(t *testing.T) {
-				args := map[string]any{"name": "drifted", "mode": service.ModeCommit}
-				maps.Copy(args, row.args)
-				text, isErr := h.tool("editor", row.tool, args)
+				text, isErr := h.tool("editor", row.tool, map[string]any{"name": "drifted", "mode": service.ModeCommit})
 				require.False(t, isErr, text)
 				var inPR unstructured.Unstructured
 				require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, file)), &inPR.Object))
