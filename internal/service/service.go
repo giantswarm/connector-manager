@@ -440,7 +440,7 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	// filled in, so the change is checked on that.
 	check, what := desired, verb+" connector "+w.Namespace+"/"+w.Name
 	switch {
-	case inGit != nil && placeholders(desired):
+	case inGit != nil && substitutesVariables(desired):
 		if check, _, err = change(stored); err != nil {
 			return nil, err
 		}
@@ -463,9 +463,9 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	return withCredential(res, credential), err
 }
 
-// placeholders reports whether obj's spec holds ${...}, which Flux's
-// post-build substitution fills in.
-func placeholders(obj *unstructured.Unstructured) bool {
+// substitutesVariables reports whether obj's spec holds a variable, ${...},
+// which Flux's post-build variable substitution fills in.
+func substitutesVariables(obj *unstructured.Unstructured) bool {
 	raw, err := json.Marshal(obj.Object["spec"])
 	return err == nil && bytes.Contains(raw, []byte("${"))
 }

@@ -371,14 +371,18 @@ func TestEnvtestConnectors(t *testing.T) {
 
 	t.Run("a placeholder Flux fills in stays in the pull request, and the change is checked on the live connector", func(t *testing.T) {
 		const file = "platform/connector-manager/agent-platform.templated.yaml"
-		for _, tool := range []string{ToolSuspendConnector, ToolRestartConnector} {
+		for tool, field := range map[string]string{ToolSuspendConnector: "suspended", ToolRestartConnector: "restartRequestedAt"} {
 			t.Run(tool, func(t *testing.T) {
 				text, isErr := h.tool("editor", tool, map[string]any{"name": "templated", "mode": service.ModeCommit})
 				require.False(t, isErr, text)
+				res := h.result(text)
+				require.NotNil(t, res.Commit)
+				assert.Equal(t, "connector-manager/"+strings.TrimSuffix(tool, "_connector")+"-agent-platform-templated", res.Commit.Branch)
 				var inPR unstructured.Unstructured
 				require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, file)), &inPR.Object))
-				url, _, _ := unstructured.NestedString(inPR.Object, "spec", "url")
-				assert.Equal(t, "${TEMPLATED_URL}", url)
+				spec, _, _ := unstructured.NestedMap(inPR.Object, "spec")
+				assert.Equal(t, "${TEMPLATED_URL}", spec["url"])
+				assert.NotEmpty(t, spec[field], "the change")
 			})
 		}
 	})

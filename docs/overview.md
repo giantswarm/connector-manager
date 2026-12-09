@@ -120,11 +120,11 @@ Every write takes `dryRun` and `mode`.
   is a conflict in the pull request, never reverted. The dry run checks the file's connector with
   the change; a spec in git that holds `${...}`, which Flux fills in from the Kustomization's
   `spec.postBuild.substitute`, is checked with the change on the live connector instead, and the
-  file keeps the `${...}`. A file at the connector's path that does not hold it alone (one
-  `MCPServer` of its namespace and name; the namespace may be left out when the Kustomization's
-  `spec.targetNamespace` sets it) is refused with `conflict`. A connector without a file, written
-  live, goes to git as the live object holds it. `update_connector` writes the live connector with
-  the new spec to git. A Kustomization whose
+  file keeps the `${...}`. A suspension or restart of a connector whose file does not hold it alone
+  (one `MCPServer` of its namespace and name; the namespace may be left out when the
+  Kustomization's `spec.targetNamespace` sets it) is refused with `conflict`. A connector without a
+  file, written live, goes to git as the live object holds it. `update_connector` writes the live
+  connector with the new spec to git, and replaces the whole file. A Kustomization whose
   `spec.targetNamespace` would move the connector out of its namespace is refused with
   `invalid_request`. A write, and its dry run, into the directory of a Kustomization that sets
   `spec.postBuild.substituteFrom` is
