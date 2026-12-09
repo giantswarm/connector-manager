@@ -144,19 +144,20 @@ func (l location) directory() layout.Directory {
 
 // Commit plans the request against the base branch and opens the pull
 // request as the person (or, on a dry run, answers what it would open).
-// Every refusal is decided before anything is written.
+// Every refusal is decided before anything is written; the target's, from the
+// cluster alone, before GitHub is reached.
 func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
+	obj := req.object()
+	loc, err := c.locate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	gh, err := c.user(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if gh == nil || gh.Token == "" {
 		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
-	}
-	obj := req.object()
-	loc, err := c.locate(ctx, req)
-	if err != nil {
-		return nil, err
 	}
 	remote, err := c.remote(gh.Token)
 	if err != nil {
@@ -276,16 +277,16 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 // the file of Secret secret beside the connector of req: those
 // credential-api encrypts the Secret for.
 func (c *Committer) Recipients(ctx context.Context, req Request, secret string) ([]string, error) {
+	loc, err := c.locate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	gh, err := c.user(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if gh == nil || gh.Token == "" {
 		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
-	}
-	loc, err := c.locate(ctx, req)
-	if err != nil {
-		return nil, err
 	}
 	remote, err := c.remote(gh.Token)
 	if err != nil {

@@ -228,7 +228,8 @@ func seededRemote(files map[string][]byte) *forgetest.Remote {
 // not read, and muster sends the result to the connector's server. So a write
 // of a new connector, or of one that Kustomization applies, is refused on its
 // dry run, its commit and its credential's recipients, before GitHub is
-// reached (giantswarm/connector-manager#22, item 3). A value that is no list
+// reached, for the person's user too (giantswarm/connector-manager#22, item
+// 3). A value that is no list
 // is refused too.
 func TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused(t *testing.T) {
 	for name, substituteFrom := range map[string]any{
@@ -247,10 +248,16 @@ func TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused
 			{"existing", gitops.Request{Namespace: namespace, Write: mcpServer("existing"), Applied: appliedExisting(t, dyn), Verb: "update", Summary: "Update connector agent-platform/existing", Tool: "update_connector"}, false},
 		} {
 			t.Run(name+"/"+row.connector, func(t *testing.T) {
-				committer := committerOn(dyn, func(string) (gitops.Remote, error) {
-					t.Error("GitHub was reached")
-					return nil, errors.New("GitHub was reached")
-				})
+				// Neither the person's GitHub user (GET /user) nor the
+				// repository is read.
+				reached := errors.New("GitHub was reached")
+				committer := gitops.NewCommitter(func(string) (gitops.Remote, error) {
+					t.Error(reached)
+					return nil, reached
+				}, "github-app", func(context.Context) (*gitops.GitHubUserAccessToken, error) {
+					t.Error(reached)
+					return nil, reached
+				}, dyn)
 				var errs []error
 				for _, dryRun := range []bool{true, false} {
 					req := row.req
