@@ -144,19 +144,20 @@ func (l location) directory() layout.Directory {
 
 // Commit plans the request against the base branch and opens the pull
 // request as the person (or, on a dry run, answers what it would open).
-// Every refusal is decided before anything is written.
+// Every refusal is decided before anything is written; the target's, from the
+// cluster alone, before GitHub is reached.
 func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
+	obj := req.object()
+	loc, err := c.locate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	gh, err := c.user(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if gh == nil || gh.Token == "" {
 		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
-	}
-	obj := req.object()
-	loc, err := c.locate(ctx, req)
-	if err != nil {
-		return nil, err
 	}
 	remote, err := c.remote(gh.Token)
 	if err != nil {
@@ -276,16 +277,16 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 // the file of Secret secret beside the connector of req: those
 // credential-api encrypts the Secret for.
 func (c *Committer) Recipients(ctx context.Context, req Request, secret string) ([]string, error) {
+	loc, err := c.locate(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	gh, err := c.user(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if gh == nil || gh.Token == "" {
 		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
-	}
-	loc, err := c.locate(ctx, req)
-	if err != nil {
-		return nil, err
 	}
 	remote, err := c.remote(gh.Token)
 	if err != nil {
@@ -336,53 +337,87 @@ func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location
 // it: the directory of the Kustomization that lists the stored connector
 // (Applying), else of the one that lists its namespace (ForNamespace). Labels
 // a Kustomization cannot confirm yet, a Kustomization whose targetNamespace
-// would move the connector out of its namespace, and a source that gives no
-// commit target are refused.
+// would move the connector out of its namespace, a source that gives no
+// commit target, and a write into the directory of a Kustomization that
+// substitutes from ConfigMaps or Secrets (substitutesFrom) are refused.
 func (c *Committer) locate(ctx context.Context, req Request) (location, error) {
 	owner := req.owner()
+	var t target.Target
 	switch {
 	case owner == nil:
-		return c.namespaceLocation(ctx, req.Namespace)
+		var err error
+		if t, err = c.namespaceTarget(ctx, req.Namespace); err != nil {
+			return location{}, err
+		}
 	case owner.Kind == KindHelmRelease:
 		return location{}, fmt.Errorf("%w: the connector is rendered by %s: change the release's values in git", apperr.ErrConflict, owner)
 	case owner.Unconfirmed != "":
 		return location{}, fmt.Errorf("%w: %s: connector-manager cannot confirm the labels, so it finds no file of connector %s/%s to change, and Flux may still apply it; call again once Flux applied %s", apperr.ErrConflict, owner.Unconfirmed, req.Namespace, req.object().GetName(), owner)
 	case req.Applied.noTarget != nil:
 		return location{}, sourceRefusal(ctx, c.dyn, describeConnector(req.Namespace, req.object().GetName()), owner, req.Applied.noTarget)
+	default:
+		// The resolver holds only ForNamespace to spec.targetNamespace; its
+		// Controller is the Kustomization as it read it.
+		t = req.Applied.target
+		if moved := nested(t.Controller.Object, "spec", "targetNamespace"); moved != "" && moved != req.Namespace {
+			return location{}, fmt.Errorf("%w: %s sets targetNamespace %s, which would move the connector out of %s", apperr.ErrInvalid, owner, moved, req.Namespace)
+		}
 	}
-	// The resolver holds only ForNamespace to spec.targetNamespace; its
-	// Controller is the Kustomization as it read it.
-	t := req.Applied.target
-	if moved := nested(t.Controller.Object, "spec", "targetNamespace"); moved != "" && moved != req.Namespace {
-		return location{}, fmt.Errorf("%w: %s sets targetNamespace %s, which would move the connector out of %s", apperr.ErrInvalid, owner, moved, req.Namespace)
+	// A removal writes no text of the person into git, and a refusal would
+	// keep the connector there.
+	if k := t.Controller.Object; req.Write != nil && substitutesFrom(k) {
+		way := "or write the connector where another Kustomization applies it"
+		if owner == nil {
+			way = "write the connector where another Kustomization applies it, or use mode apply"
+		}
+		return location{}, fmt.Errorf("%w: connector %s/%s goes to the directory of Kustomization %s/%s, which sets spec.postBuild.substituteFrom: Flux fills each ${...} in the files it applies with values from ConfigMaps or Secrets that you may not be able to read, and muster sends the result to the connector's server. Remove spec.postBuild.substituteFrom from that Kustomization, %s; nothing was written",
+			apperr.ErrInvalid, req.Namespace, req.object().GetName(), k.GetNamespace(), k.GetName(), way)
 	}
 	return targetLocation(t), nil
 }
 
-// namespaceLocation is where a connector of namespace goes that no
+// substitutesFrom reports whether the Flux Kustomization ks fills ${...} in
+// the files it applies from ConfigMaps or Secrets: whether it sets
+// spec.postBuild.substituteFrom. It fails closed: anything there but nothing,
+// null or an empty list counts, and so does a spec or postBuild that is no
+// map. Inline spec.postBuild.substitute values are the Kustomization's own
+// and do not count.
+func substitutesFrom(ks *unstructured.Unstructured) bool {
+	value, found, err := unstructured.NestedFieldNoCopy(ks.Object, "spec", "postBuild", "substituteFrom")
+	switch {
+	case err != nil:
+		return true
+	case !found || value == nil:
+		return false
+	}
+	list, ok := value.([]any)
+	return !ok || len(list) > 0
+}
+
+// namespaceTarget is where a connector of namespace goes that no
 // Kustomization applies: the directory of the Kustomization that lists the
 // Namespace in its inventory and applies to this cluster (ForNamespace). A
 // namespace without one, one whose Kustomization moves objects to another
 // namespace (spec.targetNamespace), and one whose Kustomization's source gives
 // no commit target are refused.
-func (c *Committer) namespaceLocation(ctx context.Context, namespace string) (location, error) {
+func (c *Committer) namespaceTarget(ctx context.Context, namespace string) (target.Target, error) {
 	t, err := flux.NewResolver(c.dyn).ForNamespace(ctx, namespace)
 	switch {
 	case err == nil:
-		return targetLocation(t), nil
+		return t, nil
 	case errors.Is(err, target.ErrNotApplied):
-		return location{}, fmt.Errorf("%w: namespace %s is not applied from git by a Flux Kustomization whose inventory lists it (%s), so commit mode has no repository to commit to: use mode apply", apperr.ErrInvalid, namespace, reason(err))
+		return target.Target{}, fmt.Errorf("%w: namespace %s is not applied from git by a Flux Kustomization whose inventory lists it (%s), so commit mode has no repository to commit to: use mode apply", apperr.ErrInvalid, namespace, reason(err))
 	case errors.Is(err, target.ErrTargetNamespace):
-		return location{}, fmt.Errorf("%w: %s, which would move the connector out of %s: use mode apply", apperr.ErrInvalid, reason(err), namespace)
+		return target.Target{}, fmt.Errorf("%w: %s, which would move the connector out of %s: use mode apply", apperr.ErrInvalid, reason(err), namespace)
 	case sourceError(err):
 		// The Namespace's labels name the Kustomization the refusal names.
 		var owner *Owner
 		if ns, readErr := c.dyn.Resource(NamespaceGVR).Get(ctx, namespace, metav1.GetOptions{}); readErr == nil {
 			owner = labelled(ns.GetLabels())
 		}
-		return location{}, sourceRefusal(ctx, c.dyn, "Namespace "+namespace, owner, err)
+		return target.Target{}, sourceRefusal(ctx, c.dyn, "Namespace "+namespace, owner, err)
 	}
-	return location{}, fmt.Errorf("%w: find the commit target of namespace %s: %v", apperr.ErrUnavailable, namespace, err)
+	return target.Target{}, fmt.Errorf("%w: find the commit target of namespace %s: %v", apperr.ErrUnavailable, namespace, err)
 }
 
 // targetLocation is the location of t, a target the resolver found: its
