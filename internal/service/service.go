@@ -11,7 +11,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -396,15 +398,15 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		}
 		return res, nil
 	}
-	// Mode commit changes the connector that its file in git holds: a field
-	// that the live object holds otherwise stays as git has it. The dry run
-	// checks that connector, changed, at the stored object's version.
+	// Mode commit changes the connector that its file in git holds, at the
+	// commit it was read at: a field that the live object holds otherwise
+	// stays as git has it.
 	base := stored
 	var inGit *unstructured.Unstructured
 	if w.Mode == ModeCommit {
 		read := request
 		read.Write = stored
-		if inGit, err = s.committer.InGit(ctx, read); err != nil {
+		if inGit, request.Revision, err = s.committer.InGit(ctx, read); err != nil {
 			return nil, err
 		}
 		if inGit != nil {
@@ -431,9 +433,23 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 			return stop, err
 		}
 	}
-	written, err := resource.Update(ctx, desired, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
+	// The dry run checks the connector of the file in git, changed, at the
+	// stored object's version. A spec that still holds ${...} is not what
+	// Flux applies: Flux fills it in from its Kustomization's
+	// spec.postBuild.substitute, and the stored object is the connector it
+	// filled in, so the change is checked on that.
+	check, what := desired, verb+" connector "+w.Namespace+"/"+w.Name
+	switch {
+	case inGit != nil && placeholders(desired):
+		if check, _, err = change(stored); err != nil {
+			return nil, err
+		}
+	case inGit != nil:
+		what += " as its file in git holds it"
+	}
+	written, err := resource.Update(ctx, check, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
-		return nil, kubeError(err, verb+" connector "+w.Namespace+"/"+w.Name)
+		return nil, kubeError(err, what)
 	}
 	if w.Mode == ModeCommit {
 		request.Write = connector.ForGit(desired)
@@ -445,6 +461,13 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	}
 	res, err := s.applied(*w, written)
 	return withCredential(res, credential), err
+}
+
+// placeholders reports whether obj's spec holds ${...}, which Flux's
+// post-build substitution fills in.
+func placeholders(obj *unstructured.Unstructured) bool {
+	raw, err := json.Marshal(obj.Object["spec"])
+	return err == nil && bytes.Contains(raw, []byte("${"))
 }
 
 // withSpec is obj with the spec of from.

@@ -172,7 +172,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
 		tooldescmcpgo.Describe("Replace a connector's spec, as you.",
-			"The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. "+specKinds),
+			"The approval settings, suspension, restart request and headers sent as (hidden) keep their stored values (mode commit: those in git). "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
 		requestIDArg(),

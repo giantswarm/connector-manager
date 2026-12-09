@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -331,6 +332,44 @@ func TestCommitOfARemovalFromAKustomizationThatSubstitutesFromOpensThePullReques
 	prs := remote.PullRequests()
 	require.Len(t, prs, 1)
 	assert.NotContains(t, remote.Files(labGitops, prs[0].Head), existingFile)
+}
+
+// TestCommitOfAChangeStartsAtTheCommitInGitRead: a change of the connector
+// that InGit read starts its pull request at the commit InGit read the file
+// at, so a change the base got meanwhile is a conflict in the pull request,
+// never reverted by it.
+func TestCommitOfAChangeStartsAtTheCommitInGitRead(t *testing.T) {
+	remote := seededRemote(map[string][]byte{
+		parentFile:    []byte("resources:\n  - connector-manager\n"),
+		directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
+		// A first document that holds only a comment.
+		existingFile: []byte("# kept by hand\n---\n" + existingContent),
+	})
+	dyn := fluxCluster(nil)
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	req := gitops.Request{
+		Namespace: namespace, Write: mcpServer("existing"), Applied: appliedExisting(t, dyn),
+		Verb: "suspend", Summary: "Suspend connector agent-platform/existing", Tool: "suspend_connector",
+	}
+
+	inGit, revision, err := committer.InGit(t.Context(), req)
+	require.NoError(t, err)
+	require.NotNil(t, inGit)
+	assert.Equal(t, "https://existing.example.com/mcp", inGit.Object["spec"].(map[string]any)["url"])
+	require.NoError(t, remote.Commit(t.Context(), labGitops, "main", "meanwhile", map[string][]byte{
+		existingFile: []byte(strings.Replace(existingContent, "existing.example.com", "moved.example.com", 1)),
+	}))
+
+	inGit.Object["spec"].(map[string]any)["suspended"] = true
+	req.Write, req.Revision = inGit, revision
+	res, err := committer.Commit(t.Context(), req)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.PullRequest)
+	prs := remote.PullRequests()
+	require.Len(t, prs, 1)
+	commits := remote.Commits(labGitops, prs[0].Head)
+	require.NotEmpty(t, commits)
+	assert.Equal(t, revision, commits[len(commits)-1].Parent, "the pull request starts at the commit InGit read")
 }
 
 // newCommitter is a Committer on the cluster objects that make flux-system/flux

@@ -2,10 +2,10 @@ package gitops
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -121,6 +121,12 @@ type Request struct {
 	// name: each lands as given in its secret file of the directory
 	// (layout.Encrypted), replacing the base's.
 	Secrets map[string][]byte
+	// Revision is the commit of the base branch that InGit read the
+	// connector's file at, which Write changes: Commit reads and plans at it
+	// (layout.AtRevision), and the pull request's branch starts there, so a
+	// change the base got since is a conflict in the pull request, never
+	// reverted by it. Empty: the base branch's head.
+	Revision string
 }
 
 func (r Request) object() *unstructured.Unstructured {
@@ -138,32 +144,37 @@ type location struct {
 	provenance.Location
 	kustomization string
 	prune         bool
+	// targetNamespace is the Kustomization's spec.targetNamespace: empty, or
+	// the connector's namespace (locate refuses another).
+	targetNamespace string
 }
 
 func (l location) directory() layout.Directory {
 	return layout.Directory{Location: l.Location, Name: Directory}
 }
 
-// file is the path of obj's file in the directory. It is named after the
-// namespace and the name: a Kustomization may apply connectors of several
-// namespaces.
-func (l location) file(obj *unstructured.Unstructured) string {
-	return l.directory().ObjectFile(obj.GetKind(), obj.GetNamespace()+"."+obj.GetName())
+// file is the path of the file of req's connector in the directory. It is
+// named after the namespace and the name: a Kustomization may apply
+// connectors of several namespaces.
+func (l location) file(req Request) string {
+	return l.directory().ObjectFile(req.object().GetKind(), req.Namespace+"."+req.object().GetName())
 }
 
-// Commit plans the request against the base branch and opens the pull
-// request as the person (or, on a dry run, answers what it would open).
-// Every refusal is decided before anything is written; the target's, from the
-// cluster alone, before GitHub is reached.
+// Commit plans the request against the base branch, at req.Revision when
+// set, and opens the pull request as the person (or, on a dry run, answers
+// what it would open). Every refusal is decided before anything is written;
+// the target's, from the cluster alone, before GitHub is reached. The
+// connector's namespace is req.Namespace: its file may leave it out
+// (holding).
 func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
-	obj := req.object()
+	obj, namespace := req.object(), req.Namespace
 	loc, remote, gh, err := c.reach(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	dir := loc.directory()
-	file := loc.file(obj)
-	if _, err := c.inDirectory(ctx, remote, loc, req, file); err != nil {
+	file := loc.file(req)
+	if _, err := c.inDirectory(ctx, remote, loc, req, cmp.Or(req.Revision, loc.Branch), file); err != nil {
 		return nil, err
 	}
 	write := map[string][]byte{}
@@ -186,10 +197,13 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	if len(encrypted) > 0 {
 		opts = append(opts, layout.Encrypted(encrypted...), layout.ReplaceSecrets(encrypted...))
 	}
+	if req.Revision != "" {
+		opts = append(opts, layout.AtRevision(req.Revision))
+	}
 	plan, err := layout.Build(ctx, remote, dir, write, remove, opts...)
 	switch {
 	case errors.Is(err, layout.ErrEncryptedFile):
-		return nil, fmt.Errorf("%w: connector %s/%s: credential-api's encrypted Secret does not fit %s: %w; nothing was written", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), loc.Repository, err)
+		return nil, fmt.Errorf("%w: connector %s/%s: credential-api's encrypted Secret does not fit %s: %w; nothing was written", apperr.ErrConflict, namespace, obj.GetName(), loc.Repository, err)
 	case errors.Is(err, layout.ErrNotSecret):
 		// gitops-commit takes the connector's file for a secret file, where
 		// only v1 Secrets may go.
@@ -199,19 +213,19 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 			// checks only the written files), then a create at a path that
 			// is no secret file, or an edit of the file in git.
 			return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens. %s applies the connector from git, so it keeps its name: delete it in mode commit (a delete is not refused), then create it again under a name and namespace without those words, at a path that no .sops.yaml rule matches; or edit %s in %s by hand`,
-				apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository, req.owner(), file, loc.Repository)
+				apperr.ErrInvalid, namespace, obj.GetName(), file, loc.Repository, req.owner(), file, loc.Repository)
 		}
 		return nil, fmt.Errorf(`%w: connector %s/%s goes to %s in %s, and gitops-commit takes that path for a secret file: its name holds "secret" or "credential" (from the connector's name or its namespace), or a path_regex of the repository's .sops.yaml matches it. Only v1 Secrets may be written to a secret file, so nothing is written and no pull request opens: choose a connector or namespace name without those words, change the .sops.yaml rule so that it does not match the path, or use mode apply`,
-			apperr.ErrInvalid, obj.GetNamespace(), obj.GetName(), file, loc.Repository)
+			apperr.ErrInvalid, namespace, obj.GetName(), file, loc.Repository)
 	case errors.Is(err, layout.ErrMultipleKustomizationFiles):
 		// Kustomize refuses a directory with two kustomization files, and
 		// gitops-commit cannot tell which one to edit. Its message names the
 		// directory and the files.
-		return nil, fmt.Errorf("%w: connector %s/%s: %w; keep one kustomization file there", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), err)
+		return nil, fmt.Errorf("%w: connector %s/%s: %w; keep one kustomization file there", apperr.ErrConflict, namespace, obj.GetName(), err)
 	case err != nil:
 		return nil, c.commitError(err)
 	}
-	branch := fmt.Sprintf("connector-manager/%s-%s-%s", req.Verb, obj.GetNamespace(), obj.GetName())
+	branch := fmt.Sprintf("connector-manager/%s-%s-%s", req.Verb, namespace, obj.GetName())
 	res := &Result{
 		Repository: loc.Repository.String(), Base: loc.Branch, Directory: dir.Path(),
 		Kustomization: loc.kustomization, Branch: branch, Author: gh.Login,
@@ -243,13 +257,13 @@ func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	if req.DryRun || !plan.Changed() {
 		return res, nil
 	}
-	title := fmt.Sprintf("feat(connector-manager): %s connector %s/%s", req.Verb, obj.GetNamespace(), obj.GetName())
+	title := fmt.Sprintf("feat(connector-manager): %s connector %s/%s", req.Verb, namespace, obj.GetName())
 	prs, err := forge.Open(ctx, remote, forge.Request{Branch: branch, Title: title, Body: body(req, gh.Login, res)}, []forge.Change{plan.Change()})
 	switch {
 	case errors.Is(err, forge.ErrFileExists):
 		// A file the plan adds landed on the base after the plan read it;
 		// forge.Open refuses it before it writes anything.
-		return nil, fmt.Errorf("%w: connector %s/%s: the file was added on the base meanwhile (%w); call again", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), err)
+		return nil, fmt.Errorf("%w: connector %s/%s: the file was added on the base meanwhile (%w); call again", apperr.ErrConflict, namespace, obj.GetName(), err)
 	case err != nil:
 		return nil, c.commitError(err)
 	}
@@ -329,67 +343,72 @@ func (c *Committer) reach(ctx context.Context, req Request) (location, Remote, *
 	return loc, remote, gh, nil
 }
 
-// InGit is the connector that req.Write changes, as its file on the base
-// branch holds it, read as the person; nil when no file holds it and no Flux
-// object applies it: written live, it goes to git as the live object holds it.
-// The refusals are Commit's, before its plan: a connector Flux applies from
-// another file (inDirectory), and a file that does not hold the connector
-// alone (holding).
-func (c *Committer) InGit(ctx context.Context, req Request) (*unstructured.Unstructured, error) {
+// InGit is the connector that req.Write changes, as its file holds it at the
+// head of the base branch, read as the person, and that commit (Revision);
+// nil when no file holds it and no Flux object applies it: written live, it
+// goes to git as the live object holds it. The refusals are Commit's, before
+// its plan: a connector Flux applies from another file (inDirectory), and a
+// file that does not hold the connector alone (holding).
+func (c *Committer) InGit(ctx context.Context, req Request) (inGit *unstructured.Unstructured, revision string, err error) {
 	loc, remote, _, err := c.reach(ctx, req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	file := loc.file(req.Write)
-	raw, err := c.inDirectory(ctx, remote, loc, req, file)
+	revision, err = remote.Head(ctx, loc.Repository, loc.Branch)
+	if err != nil {
+		return nil, "", c.commitError(err)
+	}
+	file := loc.file(req)
+	raw, err := c.inDirectory(ctx, remote, loc, req, revision, file)
 	if err != nil || raw == nil {
-		return nil, err
+		return nil, revision, err
 	}
-	return holding(raw, req.Write, fmt.Sprintf("%s on %s of %s", file, loc.Branch, loc.Repository))
+	inGit, err = holding(raw, req.Write, loc.targetNamespace)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: connector %s/%s: %s on %s of %s: %w, so connector-manager does not change it there: edit that file by hand",
+			apperr.ErrConflict, req.Namespace, req.Write.GetName(), file, loc.Branch, loc.Repository, err)
+	}
+	return inGit, revision, nil
 }
 
 // holding is the connector obj as raw, the content of its file, holds it:
-// one object, an MCPServer of obj's namespace and name. Anything else is
-// refused: the file written back would lose what else it holds, and Commit
-// names the file and the pull request after the namespace and the name it
-// writes. where names the file in the refusal.
-func holding(raw []byte, obj *unstructured.Unstructured, where string) (*unstructured.Unstructured, error) {
-	refuse := func(why string) error {
-		return fmt.Errorf("%w: connector %s/%s: %s does not hold it alone (%s), so connector-manager does not change it there: edit that file by hand", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), where, why)
+// one object of obj's API group, kind, name and namespace
+// (layout.CheckObjectFile). The file may leave the namespace out when its
+// Kustomization sets spec.targetNamespace to it (targetNamespace): Flux then
+// sets it. Anything else is refused: the file written back would lose what
+// else it holds.
+func holding(raw []byte, obj *unstructured.Unstructured, targetNamespace string) (*unstructured.Unstructured, error) {
+	err := layout.CheckObjectFile(raw, obj)
+	if err != nil && targetNamespace != "" && targetNamespace == obj.GetNamespace() {
+		bare := obj.DeepCopy()
+		bare.SetNamespace("")
+		if layout.CheckObjectFile(raw, bare) == nil {
+			err = nil
+		}
 	}
-	var found []*unstructured.Unstructured
+	if err != nil {
+		return nil, err
+	}
 	decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
 	for {
 		var content map[string]any
-		err := decoder.Decode(&content)
-		if errors.Is(err, io.EOF) {
-			break
+		if err := decoder.Decode(&content); err != nil {
+			return nil, err
 		}
-		if err != nil {
-			return nil, refuse(fmt.Sprintf("it is not YAML objects: %v", err))
-		}
-		if len(content) > 0 {
-			found = append(found, &unstructured.Unstructured{Object: content})
+		if content != nil {
+			return &unstructured.Unstructured{Object: content}, nil
 		}
 	}
-	if len(found) != 1 {
-		return nil, refuse(fmt.Sprintf("it holds %d objects", len(found)))
-	}
-	inGit := found[0]
-	gvk := inGit.GroupVersionKind()
-	if gvk.Group != connector.GVK.Group || gvk.Kind != connector.Kind || inGit.GetNamespace() != obj.GetNamespace() || inGit.GetName() != obj.GetName() {
-		return nil, refuse(fmt.Sprintf("it holds %s %s %s/%s", inGit.GetAPIVersion(), inGit.GetKind(), inGit.GetNamespace(), inGit.GetName()))
-	}
-	return inGit, nil
 }
 
-// inDirectory is the content of the connector's file on the base branch, nil
-// when there is none. It refuses a change of a connector Flux applies from a
-// file outside connector-manager's directory (a second file would fail the
-// Kustomization's build on the duplicate), and a removal of one that is in no
-// file of the directory: written live, it is removed in mode apply.
-func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location, req Request, file string) ([]byte, error) {
-	raw, err := remote.ReadFile(ctx, loc.Repository, loc.Branch, file)
+// inDirectory is the content of the connector's file at ref of the base
+// branch, nil when there is none. It refuses a change of a connector Flux
+// applies from a file outside connector-manager's directory (a second file
+// would fail the Kustomization's build on the duplicate), and a removal of one
+// that is in no file of the directory: written live, it is removed in mode
+// apply.
+func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location, req Request, ref, file string) ([]byte, error) {
+	raw, err := remote.ReadFile(ctx, loc.Repository, ref, file)
 	switch {
 	case err == nil && raw != nil:
 		return raw, nil
@@ -399,9 +418,9 @@ func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location
 	obj := req.object()
 	switch {
 	case req.Remove != nil && req.owner() == nil:
-		return nil, fmt.Errorf("%w: connector %s/%s is not in %s (no %s on %s): it was written live; delete it with mode apply", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), loc.Repository, file, loc.Branch)
+		return nil, fmt.Errorf("%w: connector %s/%s is not in %s (no %s on %s): it was written live; delete it with mode apply", apperr.ErrConflict, req.Namespace, obj.GetName(), loc.Repository, file, loc.Branch)
 	case req.owner() != nil:
-		return nil, fmt.Errorf("%w: connector %s/%s is applied from git by %s, but not from %s on %s: change it in the file it is written in", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), req.owner(), file, loc.Branch)
+		return nil, fmt.Errorf("%w: connector %s/%s is applied from git by %s, but not from %s on %s: change it in the file it is written in", apperr.ErrConflict, req.Namespace, obj.GetName(), req.owner(), file, loc.Branch)
 	}
 	return nil, nil
 }
@@ -497,7 +516,8 @@ func (c *Committer) namespaceTarget(ctx context.Context, namespace string) (targ
 // Controller is the Flux Kustomization that applies the directory.
 func targetLocation(t target.Target) location {
 	k := t.Controller.Object
-	return location{Location: t.Location, kustomization: k.GetNamespace() + "/" + k.GetName(), prune: t.Controller.Prunes}
+	return location{Location: t.Location, kustomization: k.GetNamespace() + "/" + k.GetName(), prune: t.Controller.Prunes,
+		targetNamespace: nested(k, "spec", "targetNamespace")}
 }
 
 // body is the pull request's description.
