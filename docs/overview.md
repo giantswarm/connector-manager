@@ -112,7 +112,13 @@ Every write takes `dryRun` and `mode`.
   as the person with gitops-commit, in the repository of the Kustomization that applies the
   connector, or, for a new one or one that no Kustomization applies, its namespace. The target comes
   from Flux only; the caller cannot name a repository. A Kustomization whose `spec.targetNamespace`
-  would move the connector out of its namespace is refused with `invalid_request`. The person's
+  would move the connector out of its namespace is refused with `invalid_request`. A write, and its
+  dry run, into the directory of a Kustomization that sets `spec.postBuild.substituteFrom` is
+  refused with `invalid_request` before anything is written: Flux fills each `${...}` in the files
+  with values from ConfigMaps or Secrets that the person may not read, and muster sends the result
+  to the connector's server. Inline `spec.postBuild.substitute` values are allowed, and a delete is
+  not refused. The way out is to remove `substituteFrom` from that Kustomization or to write the
+  connector where another Kustomization applies it; for a new connector, mode apply too. The person's
   GitHub App user access token comes from muster's token broker by RFC 8693 token exchange
   (`github.tokenExchange` in the chart). The files go under
   `<kustomization path>/connector-manager/<namespace>.<name>.yaml`. gitops-commit takes that path

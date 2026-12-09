@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -221,11 +222,133 @@ func seededRemote(files map[string][]byte) *forgetest.Remote {
 	return remote
 }
 
+// TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused:
+// Flux fills each ${...} in the files of a Kustomization with
+// spec.postBuild.substituteFrom from ConfigMaps or Secrets that the person may
+// not read, and muster sends the result to the connector's server. So a write
+// of a new connector, or of one that Kustomization applies, is refused on its
+// dry run, its commit and its credential's recipients, before GitHub is
+// reached (giantswarm/connector-manager#22, item 3). A value that is no list
+// is refused too.
+func TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused(t *testing.T) {
+	for name, substituteFrom := range map[string]any{
+		"a list":  []any{map[string]any{"kind": "Secret", "name": "cluster-values"}},
+		"no list": map[string]any{"kind": "Secret", "name": "cluster-values"},
+	} {
+		dyn := fluxCluster(map[string]any{"substituteFrom": substituteFrom})
+		for _, row := range []struct {
+			connector string
+			req       gitops.Request
+			// modeApply: mode apply writes a new connector; it refuses one
+			// that a Kustomization applies, so the answer does not offer it.
+			modeApply bool
+		}{
+			{"new", gitops.Request{Namespace: namespace, Write: mcpServer("docs"), Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector"}, true},
+			{"existing", gitops.Request{Namespace: namespace, Write: mcpServer("existing"), Applied: appliedExisting(t, dyn), Verb: "update", Summary: "Update connector agent-platform/existing", Tool: "update_connector"}, false},
+		} {
+			t.Run(name+"/"+row.connector, func(t *testing.T) {
+				committer := committerOn(dyn, func(string) (gitops.Remote, error) {
+					t.Error("GitHub was reached")
+					return nil, errors.New("GitHub was reached")
+				})
+				var errs []error
+				for _, dryRun := range []bool{true, false} {
+					req := row.req
+					req.DryRun = dryRun
+					_, err := committer.Commit(t.Context(), req)
+					errs = append(errs, err)
+				}
+				_, err := committer.Recipients(t.Context(), row.req, "docs-credential")
+				errs = append(errs, err)
+				for i, err := range errs {
+					require.ErrorIs(t, err, apperr.ErrInvalid, "call %d", i)
+					for _, want := range []string{"Kustomization flux-system/flux", "spec.postBuild.substituteFrom", "ConfigMaps or Secrets", "nothing was written"} {
+						assert.Contains(t, err.Error(), want, "call %d", i)
+					}
+					if row.modeApply {
+						assert.Contains(t, err.Error(), "mode apply", "call %d", i)
+					} else {
+						assert.NotContains(t, err.Error(), "mode apply", "call %d", i)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestCommitIntoAKustomizationThatSubstitutesNothingFromConfigMapsOrSecretsOpensThePullRequest:
+// inline spec.postBuild.substitute values are the Kustomization's own, and an
+// empty substituteFrom reads nothing, so a create where they apply is not
+// refused.
+func TestCommitIntoAKustomizationThatSubstitutesNothingFromConfigMapsOrSecretsOpensThePullRequest(t *testing.T) {
+	for name, postBuild := range map[string]map[string]any{
+		"inline substitute":       {"substitute": map[string]any{"cluster": "lab"}},
+		"an empty substituteFrom": {"substitute": map[string]any{"cluster": "lab"}, "substituteFrom": []any{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			remote := seededRemote(map[string][]byte{
+				parentFile:    []byte("resources:\n  - connector-manager\n"),
+				directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
+				existingFile:  []byte(existingContent),
+			})
+			committer := committerOn(fluxCluster(postBuild), func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+
+			res, err := committer.Commit(t.Context(), gitops.Request{
+				Namespace: namespace, Write: mcpServer("docs"),
+				Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector",
+			})
+			require.NoError(t, err)
+			assert.NotEmpty(t, res.PullRequest)
+		})
+	}
+}
+
+// TestCommitOfARemovalFromAKustomizationThatSubstitutesFromOpensThePullRequest:
+// a removal writes no text of the person into git, and a refusal would keep
+// the connector there, so a delete in mode commit is not refused.
+func TestCommitOfARemovalFromAKustomizationThatSubstitutesFromOpensThePullRequest(t *testing.T) {
+	remote := seededRemote(map[string][]byte{
+		parentFile:    []byte("resources:\n  - connector-manager\n"),
+		directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
+		existingFile:  []byte(existingContent),
+	})
+	dyn := fluxCluster(map[string]any{"substituteFrom": []any{map[string]any{"kind": "Secret", "name": "cluster-values"}}})
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+
+	res, err := committer.Commit(t.Context(), gitops.Request{
+		Namespace: namespace, Remove: mcpServer("existing"), Applied: appliedExisting(t, dyn),
+		Verb: "delete", Summary: "Delete connector agent-platform/existing", Tool: "delete_connector",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.PullRequest)
+	prs := remote.PullRequests()
+	require.Len(t, prs, 1)
+	assert.NotContains(t, remote.Files(labGitops, prs[0].Head), existingFile)
+}
+
 // newCommitter is a Committer on the cluster objects that make flux-system/flux
 // the Kustomization that applies the namespace from lab-gitops.
 func newCommitter(t *testing.T, remote gitops.RemoteFor) *gitops.Committer {
 	t.Helper()
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+	return committerOn(fluxCluster(nil), remote)
+}
+
+// committerOn is a Committer whose Flux resolver reads dyn.
+func committerOn(dyn dynamic.Interface, remote gitops.RemoteFor) *gitops.Committer {
+	return gitops.NewCommitter(remote, "github-app", func(context.Context) (*gitops.GitHubUserAccessToken, error) {
+		return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
+	}, dyn)
+}
+
+// fluxCluster is the cluster on which the Kustomization flux-system/flux
+// applies the namespace and its connector existing from ./platform of
+// lab-gitops; postBuild, when not nil, is its spec.postBuild.
+func fluxCluster(postBuild map[string]any) dynamic.Interface {
+	spec := map[string]any{"path": "./platform", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "lab-gitops"}}
+	if postBuild != nil {
+		spec["postBuild"] = postBuild
+	}
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		gitops.NamespaceGVR:     "NamespaceList",
 		gitops.KustomizationGVR: "KustomizationList",
 		gitops.GitRepositoryGVR: "GitRepositoryList",
@@ -234,18 +357,28 @@ func newCommitter(t *testing.T, remote gitops.RemoteFor) *gitops.Committer {
 			"metadata": map[string]any{"labels": map[string]any{gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"}},
 		}),
 		object(gitops.KustomizationGVR, gitops.KindKustomization, "flux-system", "flux", map[string]any{
-			"spec": map[string]any{"path": "./platform", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "lab-gitops"}},
+			"spec": spec,
 			"status": map[string]any{"inventory": map[string]any{"entries": []any{
 				map[string]any{"id": "_" + namespace + "__Namespace", "v": "v1"},
+				map[string]any{"id": namespace + "_existing_muster.giantswarm.io_MCPServer", "v": "v1alpha1"},
 			}}},
 		}),
 		object(gitops.GitRepositoryGVR, "GitRepository", "flux-system", "lab-gitops", map[string]any{
 			"spec": map[string]any{"url": "https://github.com/giantswarm/lab-gitops", "ref": map[string]any{"branch": "main"}},
 		}),
 	)
-	return gitops.NewCommitter(remote, "github-app", func(context.Context) (*gitops.GitHubUserAccessToken, error) {
-		return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
-	}, dyn)
+}
+
+// appliedExisting is who applies the connector existing of fluxCluster dyn:
+// flux-system/flux, which lists it.
+func appliedExisting(t *testing.T, dyn dynamic.Interface) gitops.Applied {
+	t.Helper()
+	stored := mcpServer("existing")
+	stored.SetLabels(map[string]string{gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"})
+	applied, err := gitops.Applying(t.Context(), dyn, stored)
+	require.NoError(t, err)
+	require.NotNil(t, applied.Owner)
+	return applied
 }
 
 func object(gvr schema.GroupVersionResource, kind, ns, name string, content map[string]any) *unstructured.Unstructured {
