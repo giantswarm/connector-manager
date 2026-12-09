@@ -111,7 +111,9 @@ Every write takes `dryRun` and `mode`.
 - `commit` runs the same dry run as the person against the live namespace, then opens a pull request
   as the person with gitops-commit, in the repository of the Kustomization that applies the
   connector, or, for a new one or one that no Kustomization applies, its namespace. The target comes
-  from Flux only; the caller cannot name a repository. A suspension or restart of a connector that
+  from Flux only; the caller cannot name a repository. The base branch is the branch Flux checks out
+  of the Kustomization's GitRepository: its `spec.ref.branch`, or `<branch>` of a `spec.ref.name`
+  `refs/heads/<branch>`. A suspension or restart of a connector that
   has a file in git (`suspend_connector`, `restart_connector`) starts from that file, as the head of
   the base branch holds it, not from the live object: the pull request changes only
   `spec.suspended` or `spec.restartRequestedAt`, and every other field stays as git has it. If the
@@ -162,7 +164,12 @@ Kustomization lists the connector, or its namespace, in its inventory and applie
   apply writes it.
 - A connector that a Kustomization lists from a GitRepository that gives no commit target (it
   follows no branch, it is not on GitHub, or it is gone) is refused in both modes, naming the cause:
-  mode commit has no file to change, and Flux would revert a live change.
+  mode commit has no file to change, and Flux would revert a live change. A new connector in a
+  namespace that such a Kustomization applies is refused in mode commit, naming the cause; mode
+  apply writes it. A GitRepository follows no branch when its `spec.ref` sets nothing, or when Flux
+  checks it out at a `spec.ref.commit`, a `semver` range, a `tag` or a `name` other than
+  `refs/heads/<branch>`, also when `spec.ref.branch` is set too: Flux checks those out before the
+  branch, so a merge into the branch would not change what it applies.
 
 ## Listeners
 
