@@ -7,7 +7,7 @@ require (
 	github.com/giantswarm/credential-api/client v0.6.0
 	github.com/giantswarm/gitops-commit v0.16.0
 	github.com/giantswarm/mcp-oauth v1.30.0
-	github.com/giantswarm/mcp-toolkit v0.18.0
+	github.com/giantswarm/mcp-toolkit v0.19.1
 	github.com/giantswarm/mcp-toolkit/k8s v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	github.com/giantswarm/muster/v5 v5.69.0
