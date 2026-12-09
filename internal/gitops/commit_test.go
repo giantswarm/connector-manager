@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -331,6 +332,107 @@ func TestCommitOfARemovalFromAKustomizationThatSubstitutesFromOpensThePullReques
 	prs := remote.PullRequests()
 	require.Len(t, prs, 1)
 	assert.NotContains(t, remote.Files(labGitops, prs[0].Head), existingFile)
+}
+
+// movedURL is existingContent as the base holds it after a change of its URL.
+var movedURL = []byte(strings.Replace(existingContent, "existing.example.com", "moved.example.com", 1))
+
+// TestCommitOfAChangeStartsAtTheCommitInGitRead: a change of the connector
+// that InGit read starts its pull request at the commit InGit read the file
+// at, so a change the base gets while the pull request is written is a
+// conflict in the pull request, never reverted by it.
+func TestCommitOfAChangeStartsAtTheCommitInGitRead(t *testing.T) {
+	remote := seededRemote(map[string][]byte{
+		parentFile:    []byte("resources:\n  - connector-manager\n"),
+		directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
+		// A first document that holds only a comment.
+		existingFile: []byte("# kept by hand\n---\n" + existingContent),
+	})
+	dyn := fluxCluster(nil)
+	racing := &changedAtBranch{FakeRemote: gitops.FakeRemote{Remote: remote}, path: existingFile, content: movedURL}
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return racing, nil })
+	req := suspendExisting(t, dyn)
+
+	inGit, revision, err := committer.InGit(t.Context(), req)
+	require.NoError(t, err)
+	require.NotNil(t, inGit)
+	assert.Equal(t, "https://existing.example.com/mcp", inGit.Object["spec"].(map[string]any)["url"])
+
+	inGit.Object["spec"].(map[string]any)["suspended"] = true
+	req.Write, req.Revision = inGit, revision
+	res, err := committer.Commit(t.Context(), req)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.PullRequest)
+	require.True(t, racing.landed, "the base moved while the pull request was written")
+	prs := remote.PullRequests()
+	require.Len(t, prs, 1)
+	commits := remote.Commits(labGitops, prs[0].Head)
+	require.NotEmpty(t, commits)
+	assert.Equal(t, revision, commits[len(commits)-1].Parent, "the pull request starts at the commit InGit read")
+}
+
+// TestCommitOfAChangeAfterTheBaseMovedIsAConflict: a change planned at the
+// commit InGit read is refused once the base moved on, also when another call
+// cut the pull request's branch from the later commit, and that branch keeps
+// the base's change.
+func TestCommitOfAChangeAfterTheBaseMovedIsAConflict(t *testing.T) {
+	remote := seededRemote(map[string][]byte{
+		parentFile:    []byte("resources:\n  - connector-manager\n"),
+		directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
+		existingFile:  []byte(existingContent),
+	})
+	dyn := fluxCluster(nil)
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	suspend := func(req gitops.Request) gitops.Request {
+		t.Helper()
+		inGit, revision, err := committer.InGit(t.Context(), req)
+		require.NoError(t, err)
+		require.NotNil(t, inGit)
+		inGit.Object["spec"].(map[string]any)["suspended"] = true
+		req.Write, req.Revision = inGit, revision
+		return req
+	}
+
+	first := suspend(suspendExisting(t, dyn))
+	require.NoError(t, remote.Commit(t.Context(), labGitops, "main", "move the URL", map[string][]byte{existingFile: movedURL}))
+	_, err := committer.Commit(t.Context(), suspend(suspendExisting(t, dyn)))
+	require.NoError(t, err, "a call that read the moved base")
+	prs := remote.PullRequests()
+	require.Len(t, prs, 1)
+
+	_, err = committer.Commit(t.Context(), first)
+	require.ErrorIs(t, err, apperr.ErrConflict)
+	assert.Contains(t, err.Error(), "call again")
+	assert.Contains(t, string(remote.Files(labGitops, prs[0].Head)[existingFile]), "https://moved.example.com/mcp", "the branch keeps the base's change")
+}
+
+// suspendExisting is a suspension of the connector existing, which
+// flux-system/flux of dyn applies.
+func suspendExisting(t *testing.T, dyn dynamic.Interface) gitops.Request {
+	t.Helper()
+	return gitops.Request{
+		Namespace: namespace, Write: mcpServer("existing"), Applied: appliedExisting(t, dyn),
+		Verb: "suspend", Summary: "Suspend connector agent-platform/existing", Tool: "suspend_connector",
+	}
+}
+
+// changedAtBranch is a remote whose base gets content at path when the pull
+// request's branch is created: after every read of the plan.
+type changedAtBranch struct {
+	gitops.FakeRemote
+	path    string
+	content []byte
+	landed  bool
+}
+
+func (c *changedAtBranch) CreateBranch(ctx context.Context, repo forge.Repository, branch, base string) error {
+	if !c.landed {
+		c.landed = true
+		if err := c.Commit(ctx, repo, "main", "change "+c.path, map[string][]byte{c.path: c.content}); err != nil {
+			return err
+		}
+	}
+	return c.FakeRemote.CreateBranch(ctx, repo, branch, base)
 }
 
 // newCommitter is a Committer on the cluster objects that make flux-system/flux
