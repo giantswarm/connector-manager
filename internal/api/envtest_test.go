@@ -480,13 +480,13 @@ func TestEnvtestConnectors(t *testing.T) {
 		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "tagged"})
 		require.True(t, isErr, text)
 		assert.True(t, strings.HasPrefix(text, "gitops_owned: connector agent-platform/tagged is managed in git, applied by Kustomization flux-system/tagged, whose source gives no commit target"), text)
-		assert.Contains(t, text, "git repository follows no branch: gitrepository flux-system/tagged-gitops")
+		assert.Contains(t, text, `git repository follows no branch: spec.ref is not a branch: gitrepository flux-system/tagged-gitops checks out spec.ref.tag "v1.0.0"`)
 		assert.NotContains(t, text, "use mode commit", "mode commit refuses it too")
 		assert.NotEqual(t, true, h.get(platformNS, "tagged").Object["spec"].(map[string]any)["suspended"], "nothing was written")
 
 		text, isErr = h.tool("editor", ToolSuspendConnector, map[string]any{"name": "tagged", "mode": service.ModeCommit, "dryRun": true})
 		require.True(t, isErr, text)
-		assert.Equal(t, "invalid_request: no commit target: git repository follows no branch: gitrepository flux-system/tagged-gitops", text)
+		assert.Equal(t, `invalid_request: no commit target: git repository follows no branch: spec.ref is not a branch: gitrepository flux-system/tagged-gitops checks out spec.ref.tag "v1.0.0"`, text)
 	})
 
 	t.Run("a refusal for a GitRepository that is not on GitHub names it without the credential in its URL, in the answer and the log", func(t *testing.T) {

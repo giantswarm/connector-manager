@@ -166,7 +166,10 @@ func reason(err error) string {
 // sourceErrors are the resolver's answers for a Kustomization whose source
 // gives no commit target: its GitRepository is gone, it is not a
 // GitRepository, it follows no branch, it is not on GitHub, or the path
-// leaves the repository.
+// leaves the repository. A GitRepository that Flux checks out at a commit, a
+// tag, a semver range or a reference other than a branch, also with
+// spec.ref.branch set, follows no branch: flux.ErrNotBranch is a
+// provenance.ErrNoBranch.
 var sourceErrors = []error{flux.ErrNotFound, flux.ErrNotGit, provenance.ErrNoBranch, provenance.ErrNotGitHub, provenance.ErrInvalidPath, flux.ErrUnknownObject}
 
 // sourceError reports whether err is the resolver's answer that a

@@ -249,16 +249,7 @@ func TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused
 			{"existing", gitops.Request{Namespace: namespace, Write: mcpServer("existing"), Applied: appliedExisting(t, dyn), Verb: "update", Summary: "Update connector agent-platform/existing", Tool: "update_connector"}, false},
 		} {
 			t.Run(name+"/"+row.connector, func(t *testing.T) {
-				// Neither the person's GitHub user (GET /user) nor the
-				// repository is read.
-				reached := errors.New("GitHub was reached")
-				committer := gitops.NewCommitter(func(string) (gitops.Remote, error) {
-					t.Error(reached)
-					return nil, reached
-				}, "github-app", func(context.Context) (*gitops.GitHubUserAccessToken, error) {
-					t.Error(reached)
-					return nil, reached
-				}, dyn)
+				committer := offlineCommitter(t, dyn)
 				var errs []error
 				for _, dryRun := range []bool{true, false} {
 					req := row.req
@@ -332,6 +323,61 @@ func TestCommitOfARemovalFromAKustomizationThatSubstitutesFromOpensThePullReques
 	prs := remote.PullRequests()
 	require.Len(t, prs, 1)
 	assert.NotContains(t, remote.Files(labGitops, prs[0].Head), existingFile)
+}
+
+// TestCommitFromAGitRepositoryThatFluxChecksOutAtACommitOrATagIsRefused: Flux
+// checks a GitRepository out at spec.ref.commit or spec.ref.tag before
+// spec.ref.branch, so a merge into the branch would not change what Flux
+// applies. A write of a new connector, or of one the Kustomization applies, is
+// refused as a source that gives no commit target, naming the field Flux checks
+// out, before GitHub is reached (giantswarm/connector-manager#2, item 2).
+func TestCommitFromAGitRepositoryThatFluxChecksOutAtACommitOrATagIsRefused(t *testing.T) {
+	for name, pinned := range map[string]struct {
+		ref   map[string]any
+		field string
+	}{
+		"a branch and a commit": {map[string]any{"branch": "main", "commit": "0123456789abcdef0123456789abcdef01234567"}, "spec.ref.commit"},
+		"a branch and a tag":    {map[string]any{"branch": "main", "tag": "v1.0.0"}, "spec.ref.tag"},
+	} {
+		dyn := fluxClusterAt(pinned.ref, nil)
+		for _, row := range []struct {
+			connector string
+			req       gitops.Request
+		}{
+			{"new", gitops.Request{Namespace: namespace, Write: mcpServer("docs"), Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector"}},
+			{"existing", gitops.Request{Namespace: namespace, Write: mcpServer("existing"), Applied: appliedExisting(t, dyn), Verb: "update", Summary: "Update connector agent-platform/existing", Tool: "update_connector"}},
+		} {
+			t.Run(name+"/"+row.connector, func(t *testing.T) {
+				_, err := offlineCommitter(t, dyn).Commit(t.Context(), row.req)
+				require.ErrorIs(t, err, apperr.ErrInvalid)
+				assert.Contains(t, err.Error(), "no commit target")
+				assert.Contains(t, err.Error(), "gitrepository flux-system/lab-gitops checks out "+pinned.field)
+			})
+		}
+	}
+}
+
+// TestCommitToAGitRepositoryWhoseRefNameIsABranchOpensThePullRequestOnThatBranch:
+// Flux checks out a spec.ref.name refs/heads/<branch> as that branch, so the
+// pull request goes to it.
+func TestCommitToAGitRepositoryWhoseRefNameIsABranchOpensThePullRequestOnThatBranch(t *testing.T) {
+	remote := seededRemote(map[string][]byte{
+		parentFile:    []byte("resources:\n  - connector-manager\n"),
+		directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
+		existingFile:  []byte(existingContent),
+	})
+	dyn := fluxClusterAt(map[string]any{"name": "refs/heads/main"}, nil)
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+
+	res, err := committer.Commit(t.Context(), gitops.Request{
+		Namespace: namespace, Write: mcpServer("docs"),
+		Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "main", res.Base)
+	prs := remote.PullRequests()
+	require.Len(t, prs, 1)
+	assert.Equal(t, "main", prs[0].Base)
 }
 
 // movedURL is existingContent as the base holds it after a change of its URL.
@@ -449,10 +495,31 @@ func committerOn(dyn dynamic.Interface, remote gitops.RemoteFor) *gitops.Committ
 	}, dyn)
 }
 
+// offlineCommitter is a Committer on dyn that fails the test when it reaches
+// GitHub: the person's GitHub user (GET /user) or the repository.
+func offlineCommitter(t *testing.T, dyn dynamic.Interface) *gitops.Committer {
+	t.Helper()
+	reached := errors.New("GitHub was reached")
+	return gitops.NewCommitter(func(string) (gitops.Remote, error) {
+		t.Error(reached)
+		return nil, reached
+	}, "github-app", func(context.Context) (*gitops.GitHubUserAccessToken, error) {
+		t.Error(reached)
+		return nil, reached
+	}, dyn)
+}
+
 // fluxCluster is the cluster on which the Kustomization flux-system/flux
 // applies the namespace and its connector existing from ./platform of
-// lab-gitops; postBuild, when not nil, is its spec.postBuild.
+// lab-gitops, on its branch main; postBuild, when not nil, is its
+// spec.postBuild.
 func fluxCluster(postBuild map[string]any) dynamic.Interface {
+	return fluxClusterAt(map[string]any{"branch": "main"}, postBuild)
+}
+
+// fluxClusterAt is fluxCluster whose GitRepository lab-gitops has ref as its
+// spec.ref.
+func fluxClusterAt(ref, postBuild map[string]any) dynamic.Interface {
 	spec := map[string]any{"path": "./platform", "prune": true, "sourceRef": map[string]any{"kind": "GitRepository", "name": "lab-gitops"}}
 	if postBuild != nil {
 		spec["postBuild"] = postBuild
@@ -473,7 +540,7 @@ func fluxCluster(postBuild map[string]any) dynamic.Interface {
 			}}},
 		}),
 		object(gitops.GitRepositoryGVR, "GitRepository", "flux-system", "lab-gitops", map[string]any{
-			"spec": map[string]any{"url": "https://github.com/giantswarm/lab-gitops", "ref": map[string]any{"branch": "main"}},
+			"spec": map[string]any{"url": "https://github.com/giantswarm/lab-gitops", "ref": ref},
 		}),
 	)
 }
