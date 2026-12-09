@@ -37,6 +37,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	sigsyaml "sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/connector"
@@ -315,6 +316,54 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.Contains(t, file, "from the portal")
 		assert.NotContains(t, file, "kustomize.toolkit.fluxcd.io", "Flux's labels are Flux's to set")
 		assert.NotEqual(t, "from the portal", h.get(platformNS, "git-managed").Object["spec"].(map[string]any)["description"], "nothing changed live")
+	})
+
+	t.Run("a change in mode commit starts from the connector's file in git, so what differs live does not go into git", func(t *testing.T) {
+		const file = "platform/connector-manager/agent-platform.drifted.yaml"
+		const gitURL = "https://drifted-in-git.example.com/mcp"
+		updated := plainSpec()
+		updated["description"] = "from the portal"
+		for _, row := range []struct {
+			tool string
+			args map[string]any
+			want map[string]any
+			// stamped is the field the tool sets to the time of the call.
+			stamped string
+		}{
+			{tool: ToolSuspendConnector, want: map[string]any{"type": "streamable-http", "url": gitURL, "suspended": true}},
+			{tool: ToolRestartConnector, want: map[string]any{"type": "streamable-http", "url": gitURL}, stamped: "restartRequestedAt"},
+			{tool: ToolUpdateConnector, args: map[string]any{"spec": updated}, want: updated},
+		} {
+			t.Run(row.tool, func(t *testing.T) {
+				args := map[string]any{"name": "drifted", "mode": service.ModeCommit}
+				maps.Copy(args, row.args)
+				text, isErr := h.tool("editor", row.tool, args)
+				require.False(t, isErr, text)
+				var inPR unstructured.Unstructured
+				require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, file)), &inPR.Object))
+				assert.Equal(t, map[string]string{"example.com/team": "docs"}, inPR.GetLabels(), "the labels git holds")
+				spec, _, _ := unstructured.NestedMap(inPR.Object, "spec")
+				if row.stamped != "" {
+					assert.NotEmpty(t, spec[row.stamped])
+					delete(spec, row.stamped)
+				}
+				assert.Equal(t, row.want, spec)
+			})
+		}
+	})
+
+	t.Run("a change in mode commit of a connector whose file in git does not hold it alone is refused, and no pull request opens", func(t *testing.T) {
+		before := len(h.remote.PullRequests())
+		for name, holds := range map[string]string{
+			"misfiled": "it holds muster.giantswarm.io/v1alpha1 MCPServer agent-platform/other",
+			"doubled":  "it holds 2 objects",
+		} {
+			text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": name, "mode": service.ModeCommit})
+			require.True(t, isErr, text)
+			assert.True(t, strings.HasPrefix(text, "conflict: connector agent-platform/"+name+": platform/connector-manager/agent-platform."+name+".yaml"), text)
+			assert.Contains(t, text, "does not hold it alone ("+holds+")")
+		}
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
 	})
 
 	t.Run("forged Flux labels neither block a live edit nor choose the pull request's repository", func(t *testing.T) {
@@ -611,18 +660,30 @@ func newHarness(t *testing.T) *harness {
 	clients.own = clients.users["connector-manager"]
 	h.clients = clients
 
+	// inGit is the file in git of the connector name of muster's namespace.
+	inGit := func(name, url string) string {
+		return "apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\nmetadata:\n  name: " + name + "\n  namespace: " + platformNS + "\nspec:\n  type: streamable-http\n  url: " + url + "\n"
+	}
 	h.remote.AddBranch(gitopsRepo, "main", map[string][]byte{
 		".sops.yaml":                  []byte("creation_rules:\n  - path_regex: .*(secret|credential).*\n    encrypted_regex: ^(data|stringData)$\n    age: " + h.recipient + "\n"),
 		"platform/kustomization.yaml": []byte("resources:\n  - connector-manager\n"),
-		"platform/connector-manager/kustomization.yaml":              []byte("resources:\n  - agent-platform.git-managed.yaml\n  - agent-platform.git-secrets.yaml\n"),
-		"platform/connector-manager/agent-platform.git-managed.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
+		"platform/connector-manager/kustomization.yaml": []byte("resources:\n  - agent-platform.git-managed.yaml\n  - agent-platform.git-secrets.yaml\n" +
+			"  - agent-platform.drifted.yaml\n  - agent-platform.misfiled.yaml\n  - agent-platform.doubled.yaml\n"),
+		"platform/connector-manager/agent-platform.git-managed.yaml": []byte(inGit("git-managed", "https://git.example.com/mcp")),
 		// A secret file's path by its name, written before gitops-commit
 		// refused anything but Secrets there.
-		"platform/connector-manager/agent-platform.git-secrets.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
+		"platform/connector-manager/agent-platform.git-secrets.yaml": []byte(inGit("git-secrets", "https://git.example.com/mcp")),
+		// Changed in git since Flux applied it: another URL and a label.
+		"platform/connector-manager/agent-platform.drifted.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\nmetadata:\n  name: drifted\n  namespace: " + platformNS +
+			"\n  labels:\n    example.com/team: docs\nspec:\n  type: streamable-http\n  url: https://drifted-in-git.example.com/mcp\n"),
+		// Files at the paths of connectors that hold another connector, and
+		// the connector with another object.
+		"platform/connector-manager/agent-platform.misfiled.yaml": []byte(inGit("other", "https://other.example.com/mcp")),
+		"platform/connector-manager/agent-platform.doubled.yaml":  []byte(inGit("doubled", "https://doubled.example.com/mcp") + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: doubled-values\n"),
 		// The directory of the Kustomization apps.
 		"apps/kustomization.yaml":                              []byte("resources:\n  - connector-manager\n"),
 		"apps/connector-manager/kustomization.yaml":            []byte("resources:\n  - agent-platform.elsewhere.yaml\n"),
-		"apps/connector-manager/agent-platform.elsewhere.yaml": []byte("apiVersion: muster.giantswarm.io/v1alpha1\nkind: MCPServer\n"),
+		"apps/connector-manager/agent-platform.elsewhere.yaml": []byte(inGit("elsewhere", "https://elsewhere.example.com/mcp")),
 	})
 	h.remote.AddBranch(forgedRepo, "main", map[string][]byte{"forged/kustomization.yaml": []byte("resources: []\n")})
 	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: h.remote}, nil }, "github-app",
@@ -737,6 +798,9 @@ func (h *harness) seedCluster() {
 			map[string]any{"id": "_" + gitOrgNS + "__Namespace", "v": "v1"},
 			map[string]any{"id": platformNS + "_git-managed_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 			map[string]any{"id": platformNS + "_git-secrets_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
+			map[string]any{"id": platformNS + "_drifted_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
+			map[string]any{"id": platformNS + "_misfiled_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
+			map[string]any{"id": platformNS + "_doubled_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 		}}},
 	})
 	h.apply(gitRepositoryGVR, "flux-system", map[string]any{
@@ -840,9 +904,11 @@ func (h *harness) seedCluster() {
 	})
 	// Connectors labelled by the Kustomizations of the resolver's other
 	// answers; unlisted carries flux's labels, which flux does not list, and
-	// orphan those of a Kustomization that is gone.
+	// orphan those of a Kustomization that is gone. flux lists drifted,
+	// misfiled and doubled, whose files in git differ from them.
 	for name, kustomization := range map[string]string{
 		"elsewhere": "apps", "pending": "pending", "from-oci": "oci", "tagged": "tagged", "hosted": "hosted", "moved": "moving", "remote-listed": "remote", "unlisted": "flux", "orphan": "removed",
+		"drifted": "flux", "misfiled": "flux", "doubled": "flux",
 	} {
 		h.apply(connector.GVR, platformNS, map[string]any{
 			"metadata": map[string]any{"name": name, "labels": flux(kustomization)},

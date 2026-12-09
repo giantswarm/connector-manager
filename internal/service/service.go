@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/connector"
@@ -290,7 +291,8 @@ func withCredential(res *Result, credential *CredentialResult) *Result {
 }
 
 // Update replaces a connector's spec; the approval settings, the suspension
-// and the restart request keep their stored values.
+// and the restart request keep their stored values, in mode commit those of
+// the connector's file in git (modify).
 func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
 	defer func() { s.audit(ctx, "update_connector", w, err) }()
 	if spec == nil {
@@ -343,8 +345,10 @@ func (s *Service) Delete(ctx context.Context, w Write) (res *Result, err error) 
 }
 
 // modify is a change of a stored connector: change makes the new object and
-// names the stored headers it keeps unchanged; nil deletes it. tool names the tool in the pull request, verb the change in
-// its branch, title in its summary.
+// names the stored headers it keeps unchanged; nil deletes it. In mode commit
+// change gets the connector as its file in git holds it, when one does. tool
+// names the tool in the pull request, verb the change in its branch, title in
+// its summary.
 func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string, change func(*unstructured.Unstructured) (*unstructured.Unstructured, []string, error)) (*Result, error) {
 	prepared, err := s.prepare(*w)
 	if err != nil {
@@ -392,7 +396,22 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		}
 		return res, nil
 	}
-	desired, kept, err := change(stored)
+	// Mode commit changes the connector that its file in git holds: a field
+	// that the live object holds otherwise stays as git has it. The dry run
+	// checks that connector, changed, at the stored object's version.
+	base := stored
+	var inGit *unstructured.Unstructured
+	if w.Mode == ModeCommit {
+		read := request
+		read.Write = stored
+		if inGit, err = s.committer.InGit(ctx, read); err != nil {
+			return nil, err
+		}
+		if inGit != nil {
+			base = withSpec(stored, inGit)
+		}
+	}
+	desired, kept, err := change(base)
 	if err != nil {
 		return nil, err
 	}
@@ -418,11 +437,24 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	}
 	if w.Mode == ModeCommit {
 		request.Write = connector.ForGit(desired)
+		if inGit != nil {
+			request.Write = withSpec(inGit, desired)
+		}
 		res, err := s.commit(ctx, *w, request)
 		return withCredential(res, credential), err
 	}
 	res, err := s.applied(*w, written)
 	return withCredential(res, credential), err
+}
+
+// withSpec is obj with the spec of from.
+func withSpec(obj, from *unstructured.Unstructured) *unstructured.Unstructured {
+	out := obj.DeepCopy()
+	delete(out.Object, "spec")
+	if spec, ok := from.Object["spec"]; ok {
+		out.Object["spec"] = runtime.DeepCopyJSONValue(spec)
+	}
+	return out
 }
 
 // applied is a write's answer in mode apply.

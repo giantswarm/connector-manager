@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/giantswarm/gitops-commit/forge"
@@ -15,6 +16,7 @@ import (
 	"github.com/giantswarm/gitops-commit/target/flux"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/dynamic"
 	sigsyaml "sigs.k8s.io/yaml"
 
@@ -142,40 +144,26 @@ func (l location) directory() layout.Directory {
 	return layout.Directory{Location: l.Location, Name: Directory}
 }
 
+// file is the path of obj's file in the directory. It is named after the
+// namespace and the name: a Kustomization may apply connectors of several
+// namespaces.
+func (l location) file(obj *unstructured.Unstructured) string {
+	return l.directory().ObjectFile(obj.GetKind(), obj.GetNamespace()+"."+obj.GetName())
+}
+
 // Commit plans the request against the base branch and opens the pull
 // request as the person (or, on a dry run, answers what it would open).
 // Every refusal is decided before anything is written; the target's, from the
 // cluster alone, before GitHub is reached.
 func (c *Committer) Commit(ctx context.Context, req Request) (*Result, error) {
 	obj := req.object()
-	loc, err := c.locate(ctx, req)
+	loc, remote, gh, err := c.reach(ctx, req)
 	if err != nil {
 		return nil, err
-	}
-	gh, err := c.user(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if gh == nil || gh.Token == "" {
-		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
-	}
-	remote, err := c.remote(gh.Token)
-	if err != nil {
-		return nil, c.commitError(err)
-	}
-	reachable, err := remote.Reachable(ctx, loc.Repository)
-	if err != nil {
-		return nil, c.commitError(err)
-	}
-	if !reachable {
-		return nil, fmt.Errorf("%w: the GitHub App you granted in muster as %s does not reach %s, where connector %s/%s goes (GitHub answers 404 for a repository the App is not installed on, or that you cannot see): an owner of %s installs the App on it with contents and pull requests read and write, then call again",
-			ErrRepositoryUnavailable, c.grantApp, loc.Repository, obj.GetNamespace(), obj.GetName(), loc.Repository.Owner)
 	}
 	dir := loc.directory()
-	// The file is named after the namespace and the name: a Kustomization may
-	// apply connectors of several namespaces.
-	file := dir.ObjectFile(obj.GetKind(), obj.GetNamespace()+"."+obj.GetName())
-	if err := c.inDirectory(ctx, remote, loc, req, file); err != nil {
+	file := loc.file(obj)
+	if _, err := c.inDirectory(ctx, remote, loc, req, file); err != nil {
 		return nil, err
 	}
 	write := map[string][]byte{}
@@ -311,26 +299,111 @@ func (c *Committer) Recipients(ctx context.Context, req Request, secret string) 
 	return recipients, nil
 }
 
-// inDirectory refuses a change of a connector Flux applies from a file
-// outside connector-manager's directory (a second file would fail the
-// Kustomization's build on the duplicate), and a removal of one that is in
-// no file of the directory: written live, it is removed in mode apply.
-func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location, req Request, file string) error {
+// reach is where req goes (locate), the person's GitHub user and the remote
+// of their token, which reaches the repository.
+func (c *Committer) reach(ctx context.Context, req Request) (location, Remote, *GitHubUserAccessToken, error) {
+	obj := req.object()
+	loc, err := c.locate(ctx, req)
+	if err != nil {
+		return location{}, nil, nil, err
+	}
+	gh, err := c.user(ctx)
+	if err != nil {
+		return location{}, nil, nil, err
+	}
+	if gh == nil || gh.Token == "" {
+		return location{}, nil, nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
+	}
+	remote, err := c.remote(gh.Token)
+	if err != nil {
+		return location{}, nil, nil, c.commitError(err)
+	}
+	reachable, err := remote.Reachable(ctx, loc.Repository)
+	if err != nil {
+		return location{}, nil, nil, c.commitError(err)
+	}
+	if !reachable {
+		return location{}, nil, nil, fmt.Errorf("%w: the GitHub App you granted in muster as %s does not reach %s, where connector %s/%s goes (GitHub answers 404 for a repository the App is not installed on, or that you cannot see): an owner of %s installs the App on it with contents and pull requests read and write, then call again",
+			ErrRepositoryUnavailable, c.grantApp, loc.Repository, obj.GetNamespace(), obj.GetName(), loc.Repository.Owner)
+	}
+	return loc, remote, gh, nil
+}
+
+// InGit is the connector that req.Write changes, as its file on the base
+// branch holds it, read as the person; nil when no file holds it and no Flux
+// object applies it: written live, it goes to git as the live object holds it.
+// The refusals are Commit's, before its plan: a connector Flux applies from
+// another file (inDirectory), and a file that does not hold the connector
+// alone (holding).
+func (c *Committer) InGit(ctx context.Context, req Request) (*unstructured.Unstructured, error) {
+	loc, remote, _, err := c.reach(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	file := loc.file(req.Write)
+	raw, err := c.inDirectory(ctx, remote, loc, req, file)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	return holding(raw, req.Write, fmt.Sprintf("%s on %s of %s", file, loc.Branch, loc.Repository))
+}
+
+// holding is the connector obj as raw, the content of its file, holds it:
+// one object, an MCPServer of obj's namespace and name. Anything else is
+// refused: the file written back would lose what else it holds, and Commit
+// names the file and the pull request after the namespace and the name it
+// writes. where names the file in the refusal.
+func holding(raw []byte, obj *unstructured.Unstructured, where string) (*unstructured.Unstructured, error) {
+	refuse := func(why string) error {
+		return fmt.Errorf("%w: connector %s/%s: %s does not hold it alone (%s), so connector-manager does not change it there: edit that file by hand", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), where, why)
+	}
+	var found []*unstructured.Unstructured
+	decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
+	for {
+		var content map[string]any
+		err := decoder.Decode(&content)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, refuse(fmt.Sprintf("it is not YAML objects: %v", err))
+		}
+		if len(content) > 0 {
+			found = append(found, &unstructured.Unstructured{Object: content})
+		}
+	}
+	if len(found) != 1 {
+		return nil, refuse(fmt.Sprintf("it holds %d objects", len(found)))
+	}
+	inGit := found[0]
+	gvk := inGit.GroupVersionKind()
+	if gvk.Group != connector.GVK.Group || gvk.Kind != connector.Kind || inGit.GetNamespace() != obj.GetNamespace() || inGit.GetName() != obj.GetName() {
+		return nil, refuse(fmt.Sprintf("it holds %s %s %s/%s", inGit.GetAPIVersion(), inGit.GetKind(), inGit.GetNamespace(), inGit.GetName()))
+	}
+	return inGit, nil
+}
+
+// inDirectory is the content of the connector's file on the base branch, nil
+// when there is none. It refuses a change of a connector Flux applies from a
+// file outside connector-manager's directory (a second file would fail the
+// Kustomization's build on the duplicate), and a removal of one that is in no
+// file of the directory: written live, it is removed in mode apply.
+func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location, req Request, file string) ([]byte, error) {
 	raw, err := remote.ReadFile(ctx, loc.Repository, loc.Branch, file)
 	switch {
 	case err == nil && raw != nil:
-		return nil
+		return raw, nil
 	case err != nil && !errors.Is(err, forge.ErrFileNotFound):
-		return c.commitError(err)
+		return nil, c.commitError(err)
 	}
 	obj := req.object()
 	switch {
 	case req.Remove != nil && req.owner() == nil:
-		return fmt.Errorf("%w: connector %s/%s is not in %s (no %s on %s): it was written live; delete it with mode apply", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), loc.Repository, file, loc.Branch)
+		return nil, fmt.Errorf("%w: connector %s/%s is not in %s (no %s on %s): it was written live; delete it with mode apply", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), loc.Repository, file, loc.Branch)
 	case req.owner() != nil:
-		return fmt.Errorf("%w: connector %s/%s is applied from git by %s, but not from %s on %s: change it in the file it is written in", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), req.owner(), file, loc.Branch)
+		return nil, fmt.Errorf("%w: connector %s/%s is applied from git by %s, but not from %s on %s: change it in the file it is written in", apperr.ErrConflict, obj.GetNamespace(), obj.GetName(), req.owner(), file, loc.Branch)
 	}
-	return nil
+	return nil, nil
 }
 
 // locate is where the request goes, as gitops-commit's Flux resolver answers
