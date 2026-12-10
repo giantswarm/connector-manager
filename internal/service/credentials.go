@@ -134,7 +134,7 @@ func (s *Service) landNewSecret(ctx context.Context, caller *kube.Clients, w Wri
 	}
 	if w.DryRun {
 		view.Next = "the API server admitted the Secret's create and the connector's write as you; call again without dryRun to open credential-api's page, where you enter " + valueWords(*ref) + redirectWords(view)
-		return &Result{Mode: w.Mode, DryRun: true, Connector: connector.FromObject(admitted), Credential: view, Next: view.Next}, view, nil
+		return &Result{Mode: w.Mode, DryRun: true, Connector: dryRunView(admitted), Credential: view, Next: view.Next}, view, nil
 	}
 	request, err := s.credentialRequest(ctx, w, *ref, generateName, view, *req, desired)
 	if err != nil {

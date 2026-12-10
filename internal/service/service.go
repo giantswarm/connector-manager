@@ -570,10 +570,18 @@ func (s *Service) applied(w Write, written *unstructured.Unstructured) (*Result,
 	res := &Result{Mode: ModeApply, DryRun: w.DryRun, Connector: connector.FromObject(written), Next: "muster reconciles the connector; its status shows in get_connector"}
 	if w.DryRun {
 		res.Next = "the API server admitted the change as you; re-run without dryRun to write it"
-		// The dry run's version is that of a write that did not take place.
-		res.Connector.ETag = ""
+		res.Connector = dryRunView(written)
 	}
 	return res, nil
+}
+
+// dryRunView is the connector a dry run admitted, without an etag: its
+// version is that of a write that did not take place, which another write
+// may take next.
+func dryRunView(admitted *unstructured.Unstructured) *connector.Connector {
+	c := connector.FromObject(admitted)
+	c.ETag = ""
+	return c
 }
 
 // commit opens the pull request of a write in mode commit, after the dry run

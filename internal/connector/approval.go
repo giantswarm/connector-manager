@@ -78,11 +78,12 @@ func explicitSettings(raw any) (*musterv1alpha1.MCPServerApproval, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: approval must be an object {rule, tools}", apperr.ErrInvalid)
 	}
+	// Settings with no rule and no tool entry would mark the connector
+	// reviewed while it allows everything.
+	empty := fmt.Errorf("%w: approval needs a rule (%s) or tool entries; to allow everything say so with rule %s or preset %s",
+		apperr.ErrInvalid, settingValues(), toolapproval.ApprovalAllow, toolapproval.ApprovalPresetAllowAll)
 	if len(object) == 0 {
-		// An empty object would mark the connector reviewed while it allows
-		// everything.
-		return nil, fmt.Errorf("%w: approval needs a rule (%s) or tool entries; to allow everything say so with rule %s or preset %s",
-			apperr.ErrInvalid, settingValues(), toolapproval.ApprovalAllow, toolapproval.ApprovalPresetAllowAll)
+		return nil, empty
 	}
 	approval := &musterv1alpha1.MCPServerApproval{}
 	for _, key := range slices.Sorted(maps.Keys(object)) {
@@ -109,6 +110,9 @@ func explicitSettings(raw any) (*musterv1alpha1.MCPServerApproval, error) {
 		default:
 			return nil, fmt.Errorf("%w: approval takes rule and tools, not %s", apperr.ErrInvalid, key)
 		}
+	}
+	if approval.Rule == "" && len(approval.Tools) == 0 {
+		return nil, empty
 	}
 	return approval, nil
 }

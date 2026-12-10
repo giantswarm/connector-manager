@@ -10,7 +10,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `get_info` | read-only |
 | `list_connectors` | read-only |
 | `restart_connector` | write |
-| `set_connector_approval` | write |
+| `set_connector_approval` | write, destructive |
 | `suspend_connector` | write, destructive |
 | `update_connector` | write, destructive |
 

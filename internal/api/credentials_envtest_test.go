@@ -348,7 +348,11 @@ func TestEnvtestCredentials(t *testing.T) {
 
 	t.Run("an update with a reference without a name enters a new key; the Secret it named stays", func(t *testing.T) {
 		args := map[string]any{"name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
-		_, isErr := h.tool("orgadmin", ToolUpdateConnector, args)
+		text, isErr := h.tool("orgadmin", ToolUpdateConnector, map[string]any{"name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", ""), "dryRun": true})
+		require.False(t, isErr, text)
+		require.NotNil(t, h.result(text).Credential)
+		assert.Empty(t, h.result(text).Connector.ETag, "a dry run's version is of a write that did not take place")
+		_, isErr = h.tool("orgadmin", ToolUpdateConnector, args)
 		require.True(t, isErr)
 		op := api.latest(t)
 		assert.Equal(t, client.VerbCreate, op.request.Verb)
@@ -356,7 +360,7 @@ func TestEnvtestCredentials(t *testing.T) {
 		assert.Equal(t, []client.Consumer{{Kind: "MCPServer", Name: "search-2"}}, op.request.Consumers)
 
 		name := api.save(t, "orgadmin", op.status.ID, saveOptions{})
-		text, isErr := h.tool("orgadmin", ToolUpdateConnector, args)
+		text, isErr = h.tool("orgadmin", ToolUpdateConnector, args)
 		require.False(t, isErr, text)
 		assert.Equal(t, name, h.result(text).Credential.SecretName)
 		assert.Equal(t, name, nested(t, h.get(orgNS, "search-2"), "spec", "headersFrom").([]any)[0].(map[string]any)["valueFrom"].(map[string]any)["name"])

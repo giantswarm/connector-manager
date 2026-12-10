@@ -21,19 +21,20 @@ func TestApprovalSettingsRefuseWhatMustersConnectorWritesRefuse(t *testing.T) {
 		args ApprovalArgs
 		want string
 	}{
-		"neither":                        {ApprovalArgs{}, "set_connector_approval needs the connector's approval settings: pass preset (recommended, allow-all, ask-all) or approval {rule, tools}"},
-		"both":                           {ApprovalArgs{Preset: "ask-all", Approval: map[string]any{"rule": "Ask"}}, "pass either preset or approval, not both"},
-		"an unknown preset":              {ApprovalArgs{Preset: "everything"}, `unknown approval preset "everything": use one of recommended, allow-all, ask-all`},
-		"a preset that is no string":     {ApprovalArgs{Preset: true}, "preset must be one of recommended, allow-all, ask-all"},
-		"an empty approval":              {ApprovalArgs{Approval: map[string]any{}}, "approval needs a rule (Allow, Ask or Block) or tool entries; to allow everything say so with rule Allow or preset allow-all"},
-		"an approval that is no object":  {ApprovalArgs{Approval: "Allow"}, "approval must be an object {rule, tools}"},
-		"an unknown key":                 {ApprovalArgs{Approval: map[string]any{"rule": "Ask", "default": "Allow"}}, "approval takes rule and tools, not default"},
-		"an unknown rule":                {ApprovalArgs{Approval: map[string]any{"rule": "allow"}}, "approval.rule must be Allow, Ask or Block"},
-		"an unknown tool setting":        {ApprovalArgs{Approval: map[string]any{"tools": map[string]any{"search": "Deny"}}}, "approval.tools.search must be Allow, Ask or Block"},
-		"tools with approval":            {ApprovalArgs{Approval: map[string]any{"rule": "Ask"}, Tools: []any{}}, "tools are what a preset expands from; approval is written as sent and takes no tools"},
-		"a tool without a name":          {ApprovalArgs{Preset: "recommended", Tools: []any{map[string]any{"annotations": map[string]any{}}}}, "tools[0].name must be the tool's own name, as spec.approval keys it"},
-		"a tool named twice":             {ApprovalArgs{Preset: "recommended", Tools: []any{map[string]any{"name": "search"}, map[string]any{"name": "search"}}}, "tools names search twice"},
-		"annotations that are no object": {ApprovalArgs{Preset: "recommended", Tools: []any{map[string]any{"name": "search", "annotations": "readOnly"}}}, "tools[0].annotations must be the tool's MCP annotations (readOnlyHint, destructiveHint, ...)"},
+		"neither":                    {ApprovalArgs{}, "set_connector_approval needs the connector's approval settings: pass preset (recommended, allow-all, ask-all) or approval {rule, tools}"},
+		"both":                       {ApprovalArgs{Preset: "ask-all", Approval: map[string]any{"rule": "Ask"}}, "pass either preset or approval, not both"},
+		"an unknown preset":          {ApprovalArgs{Preset: "everything"}, `unknown approval preset "everything": use one of recommended, allow-all, ask-all`},
+		"a preset that is no string": {ApprovalArgs{Preset: true}, "preset must be one of recommended, allow-all, ask-all"},
+		"an empty approval":          {ApprovalArgs{Approval: map[string]any{}}, "approval needs a rule (Allow, Ask or Block) or tool entries; to allow everything say so with rule Allow or preset allow-all"},
+		"an approval with no rule and no tool entry": {ApprovalArgs{Approval: map[string]any{"tools": map[string]any{}}}, "approval needs a rule (Allow, Ask or Block) or tool entries; to allow everything say so with rule Allow or preset allow-all"},
+		"an approval that is no object":              {ApprovalArgs{Approval: "Allow"}, "approval must be an object {rule, tools}"},
+		"an unknown key":                             {ApprovalArgs{Approval: map[string]any{"rule": "Ask", "default": "Allow"}}, "approval takes rule and tools, not default"},
+		"an unknown rule":                            {ApprovalArgs{Approval: map[string]any{"rule": "allow"}}, "approval.rule must be Allow, Ask or Block"},
+		"an unknown tool setting":                    {ApprovalArgs{Approval: map[string]any{"tools": map[string]any{"search": "Deny"}}}, "approval.tools.search must be Allow, Ask or Block"},
+		"tools with approval":                        {ApprovalArgs{Approval: map[string]any{"rule": "Ask"}, Tools: []any{}}, "tools are what a preset expands from; approval is written as sent and takes no tools"},
+		"a tool without a name":                      {ApprovalArgs{Preset: "recommended", Tools: []any{map[string]any{"annotations": map[string]any{}}}}, "tools[0].name must be the tool's own name, as spec.approval keys it"},
+		"a tool named twice":                         {ApprovalArgs{Preset: "recommended", Tools: []any{map[string]any{"name": "search"}, map[string]any{"name": "search"}}}, "tools names search twice"},
+		"annotations that are no object":             {ApprovalArgs{Preset: "recommended", Tools: []any{map[string]any{"name": "search", "annotations": "readOnly"}}}, "tools[0].annotations must be the tool's MCP annotations (readOnlyHint, destructiveHint, ...)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			approval, _, err := tc.args.Settings("set_connector_approval")

@@ -231,7 +231,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			}})),
 		ifMatchArg(),
 		writeArgs(),
-		write(false, true),
+		write(true, true),
 	), t.setApproval)
 
 	s.AddTool(mcp.NewTool(ToolDeleteConnector,
