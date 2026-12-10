@@ -41,6 +41,16 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, value: "false"}
 
+  - it: trusts the issuer without the trailing slash global.identity.issuerUrl may carry, as ID tokens name it
+    set:
+      global:
+        identity:
+          issuerUrl: https://dex.example.test/
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name=="OAUTH_TRUSTED_ISSUERS")].value
+          value: '[{"acceptedTypHeaders":["","JWT"],"allowPrivateIPJWKSHosts":["dex.example.test"],"audiences":["agent-platform","dex-k8s-authenticator"],"caFile":"/etc/mcp-oauth/openid-provider-ca.crt","issuer":"https://dex.example.test","jwksURI":"https://dex.example.test/keys","openIDProvider":true}]'
+
   - it: mounts this server's own key and the provider's CA as files the non-root server reads through fsGroup
     asserts:
       - contains:

@@ -65,6 +65,24 @@ The platform identity contract (global.identity), an empty dict when absent.
 {{- end -}}
 
 {{/*
+Removes a trailing slash from the OpenID Provider's issuer, in place, where
+it is set (global.identity.issuerUrl, oauth.authorizationServer.openIDProvider.issuer),
+as the chart always has: the trusted issuer helm-mcp-lib derives from it is
+compared with a token's iss as written. Runs before the library's oauth
+templates read them. Emits nothing.
+*/}}
+{{- define "connector-manager.trimIssuers" -}}
+{{- $identity := dig "identity" nil (.Values.global | default dict) -}}
+{{- if and (kindIs "map" $identity) $identity.issuerUrl -}}
+{{- $_ := set $identity "issuerUrl" (trimSuffix "/" (toString $identity.issuerUrl)) -}}
+{{- end -}}
+{{- $openIDProvider := dig "authorizationServer" "openIDProvider" nil (.Values.oauth | default dict) -}}
+{{- if and (kindIs "map" $openIDProvider) $openIDProvider.issuer -}}
+{{- $_ := set $openIDProvider "issuer" (trimSuffix "/" (toString $openIDProvider.issuer)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The audiences, as JSON, muster requests at login for the Kubernetes API
 (muster.mcpServer.auth.requiredAudiences, else
 global.identity.kubernetes.audiences): the ID token muster forwards carries
