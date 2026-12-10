@@ -462,6 +462,50 @@ func TestEnvtestConnectors(t *testing.T) {
 		}
 	})
 
+	t.Run("an update keeps the stored autoStart unless its spec sets it, in the dry run's answer, in git and live", func(t *testing.T) {
+		withAutoStart := func(value any) map[string]any {
+			spec := plainSpec()
+			spec["autoStart"] = value
+			return spec
+		}
+		// An update replaces the spec, and the CRD's default, false, would
+		// leave the connector unserved after muster's next start.
+		for _, row := range []struct {
+			name          string
+			created, sent map[string]any
+			want          bool
+		}{
+			{name: "left-out", created: plainSpec(), sent: plainSpec(), want: true},
+			{name: "null", created: plainSpec(), sent: withAutoStart(nil), want: true},
+			{name: "kept-off", created: withAutoStart(false), sent: plainSpec(), want: false},
+			{name: "sent-off", created: plainSpec(), sent: withAutoStart(false), want: false},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				name := "update-autostart-" + row.name
+				text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": name, "spec": row.created})
+				require.False(t, isErr, text)
+				sent := maps.Clone(row.sent)
+				sent["description"] = "updated"
+
+				text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": name, "spec": sent, "dryRun": true})
+				require.False(t, isErr, text)
+				assert.Equal(t, row.want, h.result(text).Connector.Spec["autoStart"], "the dry run's answer")
+
+				text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": name, "spec": sent, "mode": service.ModeCommit})
+				require.False(t, isErr, text)
+				var inPR unstructured.Unstructured
+				require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, "platform/connector-manager/agent-platform."+name+".yaml")), &inPR.Object))
+				assert.Equal(t, row.want, inPR.Object["spec"].(map[string]any)["autoStart"], "the file in git")
+
+				text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": name, "spec": sent})
+				require.False(t, isErr, text)
+				stored := h.get(platformNS, name).Object["spec"].(map[string]any)
+				assert.Equal(t, "updated", stored["description"])
+				assert.Equal(t, row.want, stored["autoStart"], "the stored connector")
+			})
+		}
+	})
+
 	t.Run("an edit of a connector that another Kustomization lists goes to that Kustomization's directory, not its namespace's", func(t *testing.T) {
 		text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": "elsewhere"})
 		require.True(t, isErr, text)

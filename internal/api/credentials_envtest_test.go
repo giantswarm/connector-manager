@@ -506,6 +506,50 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		h.get(orgNS, "modern")
 	})
 
+	t.Run("2026-07-28: a cancelled or declined page writes nothing, also once the value is saved", func(t *testing.T) {
+		for _, row := range []struct{ mode, user, namespace string }{
+			{mode: service.ModeApply, user: "orgadmin", namespace: orgNS},
+			{mode: service.ModeCommit, user: "gitadmin", namespace: gitOrgNS},
+		} {
+			t.Run(row.mode, func(t *testing.T) {
+				name := "saved-" + row.mode
+				args := map[string]any{"name": name, "namespace": row.namespace, "spec": apiKeySpec("X-API-Key", ""), "mode": row.mode}
+				response := h.rawCall(h.as(row.user), toolCall(ToolCreateConnector, args, modernMeta(true)))
+				require.Nil(t, response["error"], response)
+				result := response["result"].(map[string]any)
+				require.Equal(t, "input_required", result["resultType"], response)
+				op := api.latest(t)
+				api.save(t, row.user, op.status.ID, saveOptions{})
+				pullRequests := len(h.remote.PullRequests())
+
+				for _, action := range []string{"cancel", "decline"} {
+					answered := modernMeta(true)
+					answered["inputResponses"] = map[string]any{credentialInputPrefix + op.status.ID: map[string]any{"action": action}}
+					answered["requestState"] = result["requestState"]
+					response = h.rawCall(h.as(row.user), toolCall(ToolCreateConnector, args, answered))
+					require.Nil(t, response["error"], response)
+					refusal := response["result"].(map[string]any)
+					require.Equal(t, true, refusal["isError"], response)
+					assert.Equal(t, "The credential's entry was "+action+"; connector-manager wrote nothing (a value already saved on credential-api's page stays saved). Do not retry unless the person asks to.",
+						refusal["content"].([]any)[0].(map[string]any)["text"])
+					h.assertAbsent(row.namespace, name)
+					assert.Len(t, h.remote.PullRequests(), pullRequests, "no pull request")
+				}
+
+				// The saved value is still there: a call without the answer
+				// writes.
+				response = h.rawCall(h.as(row.user), toolCall(ToolCreateConnector, args, modernMeta(true)))
+				require.Nil(t, response["error"], response)
+				require.NotEqual(t, true, response["result"].(map[string]any)["isError"], response)
+				if row.mode == service.ModeCommit {
+					assert.Len(t, h.remote.PullRequests(), pullRequests+1)
+				} else {
+					h.get(row.namespace, name)
+				}
+			})
+		}
+	})
+
 	t.Run("2025-11-25 with URL elicitation: -32042, then the repeated call writes", func(t *testing.T) {
 		_, ctx := h.legacySession(mcp.ProtocolVersion20251125, true)
 		response := h.rawCall(ctx, toolCall(ToolCreateConnector, args("legacy"), nil))

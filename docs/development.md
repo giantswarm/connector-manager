@@ -48,4 +48,7 @@ go run . serve --namespace agent-platform --kube-context <context>
 The REST API listens on `:8080`, the MCP endpoint on `:8081/mcp`. With `--credential-api-url` the
 server also needs its own key in `OAUTH_ENCRYPTION_KEY` (or `OAUTH_ENCRYPTION_KEY_FILE`; 32 bytes,
 `openssl rand -hex 32`), from which mcp-oauth derives the key that seals the credential page's
-`requestState`: without it the server refuses to start.
+`requestState`: without it the server refuses to start. It also refuses to start when mcp-oauth's
+deprecated requestState key, `OAUTH_REQUEST_STATE_KEY` or `OAUTH_REQUEST_STATE_KEY_FILE`, is set:
+that key would seal in place of the server's own, and a new `OAUTH_ENCRYPTION_KEY` would then not
+invalidate the state in flight.

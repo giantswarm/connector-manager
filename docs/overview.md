@@ -66,8 +66,8 @@ the API server fills in. A value is entered only on credential-api's page, never
    `elicitation/create` input request of the tool result, without `elicitationId`, with a
    `requestState` sealed for the person and the OAuth client by the key mcp-oauth derives from this
    server's own `OAUTH_ENCRYPTION_KEY`. The client sends that `requestState` back with its answer
-   on the repeated call; while the value is not saved, a declined or cancelled page ends the call
-   without a write. The page must be an https URL. A 2025-11-25 client that
+   on the repeated call; a declined or cancelled page ends the call without a write, also when
+   the person saved the value: no connector is written and no pull request opens. The page must be an https URL. A 2025-11-25 client that
    declared URL elicitation gets `-32042 URLElicitationRequiredError` with a random `elicitationId`.
    No `notifications/elicitation/complete` is sent (a MAY in 2025-11-25, removed in 2026-07-28):
    the client repeats the call once the person is done. Any other client gets the library's
@@ -107,7 +107,9 @@ muster connects the new connector at once; the CRD's own default, `false`, would
 unserved until `restart_connector`. An explicit `false` stays.
 
 `update_connector` replaces the spec and keeps the stored approval settings, `suspended` and
-`restartRequestedAt`. `suspend_connector` writes `spec.suspended`, `restart_connector`
+`restartRequestedAt`. A spec that leaves out `autoStart` (or sets it to null) keeps the stored
+value, or gets `true`, the create default, when none is stored; an explicit value is written as
+sent. `suspend_connector` writes `spec.suspended`, `restart_connector`
 `spec.restartRequestedAt`. The approval writes come later (`set_connector_approval`,
 giantswarm/giantswarm#39602).
 

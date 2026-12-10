@@ -88,6 +88,9 @@ func TestReplaceRoundTripsAGet(t *testing.T) {
 	assert.Equal(t, map[string]any{"rule": "Ask"}, spec["approval"])
 	assert.Equal(t, true, spec["suspended"])
 	assert.Equal(t, "2026-11-30T10:00:00Z", spec["restartRequestedAt"])
+	// The API server stores the CRD's default, so only an object read
+	// without it reaches this: an envtest cannot.
+	assert.Equal(t, true, spec["autoStart"], "no autoStart sent and none stored: create_connector's default")
 	assert.Equal(t, "7", out.GetResourceVersion(), "the update is made against the version read")
 }
 

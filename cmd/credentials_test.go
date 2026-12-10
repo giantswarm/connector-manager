@@ -2,10 +2,20 @@ package cmd
 
 import (
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-oauth/security"
+	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	"github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,4 +62,59 @@ func TestNewElicitorNeedsTheServersKey(t *testing.T) {
 	elicitor, err := newElicitor(log)
 	require.NoError(t, err)
 	require.NotNil(t, elicitor)
+}
+
+// TestNewElicitorSealsOnlyWithTheServersKey: mcp-oauth seals with its
+// deprecated requestState key when one is set, and a new
+// OAUTH_ENCRYPTION_KEY would then leave the state in flight valid, so the
+// server refuses to start with it; with the server's key alone, a new key
+// invalidates the earlier state.
+func TestNewElicitorSealsOnlyWithTheServersKey(t *testing.T) {
+	for _, name := range []string{"OAUTH_ENCRYPTION_KEY", "OAUTH_ENCRYPTION_KEY_FILE", "OAUTH_REQUEST_STATE_KEY", "OAUTH_REQUEST_STATE_KEY_FILE"} {
+		t.Setenv(name, "")
+	}
+	log := slog.New(slog.DiscardHandler)
+	newKey := func() string {
+		key, err := security.GenerateKey()
+		require.NoError(t, err)
+		return hex.EncodeToString(key)
+	}
+	serverKey, deprecatedKey := newKey(), newKey()
+	t.Setenv("OAUTH_ENCRYPTION_KEY", serverKey)
+
+	deprecatedFile := filepath.Join(t.TempDir(), "request-state-key")
+	require.NoError(t, os.WriteFile(deprecatedFile, []byte(deprecatedKey), 0o600))
+	for name, value := range map[string]string{"OAUTH_REQUEST_STATE_KEY": deprecatedKey, "OAUTH_REQUEST_STATE_KEY_FILE": deprecatedFile} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			_, err := newElicitor(log)
+			require.ErrorContains(t, err, "refuses "+name+",")
+		})
+	}
+
+	elicitor, err := newElicitor(log)
+	require.NoError(t, err)
+	user := &providers.UserInfo{Issuer: "https://dex.example.test", ID: "jane", ClientID: "muster"}
+	args := map[string]any{"name": "search"}
+	ctx := mcpserver.WithRequestProtocolInfo(t.Context(), &mcpserver.RequestProtocolInfo{Modern: true,
+		ClientCapabilities: &mcp.ClientCapabilities{Elicitation: &mcp.ElicitationCapability{URL: &struct{}{}}}})
+	first := mcp.CallToolRequest{Params: mcp.CallToolParams{Name: "create_connector", Arguments: args}}
+	asked, err := elicitor.Elicit(ctx, first, user, urlelicitation.URLParams{Key: "credential_op-1", Message: "Enter the key.", URL: "https://credentials.example.test/op-1"}, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, asked.RequestState)
+
+	var retry mcp.CallToolRequest
+	require.NoError(t, json.Unmarshal(fmt.Appendf(nil, `{"name":"create_connector","arguments":{"name":"search"},"requestState":%q,"inputResponses":{"credential_op-1":{"action":"decline"}}}`, asked.RequestState), &retry.Params))
+	restarted, err := newElicitor(log)
+	require.NoError(t, err)
+	answer, err := restarted.Result(ctx, retry, user)
+	require.NoError(t, err, "the same key opens the state after a restart")
+	require.NotNil(t, answer)
+	assert.Equal(t, mcp.ElicitationResponseActionDecline, answer.Action)
+
+	t.Setenv("OAUTH_ENCRYPTION_KEY", newKey())
+	rotated, err := newElicitor(log)
+	require.NoError(t, err)
+	_, err = rotated.Result(ctx, retry, user)
+	require.ErrorIs(t, err, requeststate.ErrInvalid, "a new OAUTH_ENCRYPTION_KEY invalidates the earlier state")
 }

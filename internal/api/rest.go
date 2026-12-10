@@ -71,7 +71,8 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	huma.Register(api, operation(http.MethodGet, "getConnector", ToolGetConnector, "/connectors/{name}",
 		"Get one connector", "Header values are hidden."), h.get)
 	huma.Register(api, writeOperation(api, http.MethodPut, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
-		"Replace a connector's spec", "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value."), h.update)
+		"Replace a connector's spec", "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. "+
+			"A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent."), h.update)
 	huma.Register(api, operation(http.MethodDelete, "deleteConnector", ToolDeleteConnector, "/connectors/{name}",
 		"Delete a connector; a Secret it names stays", ""), h.deleteConnector)
 	huma.Register(api, operation(http.MethodPost, "suspendConnector", ToolSuspendConnector, "/connectors/{name}/suspend",
