@@ -107,7 +107,9 @@ muster connects the new connector at once; the CRD's own default, `false`, would
 unserved until `restart_connector`. An explicit `false` stays.
 
 `update_connector` replaces the spec and keeps the stored approval settings, `suspended` and
-`restartRequestedAt`. `suspend_connector` writes `spec.suspended`, `restart_connector`
+`restartRequestedAt`. A spec that leaves out `autoStart` (or sets it to null) keeps the stored
+value, or gets `true`, the create default, when none is stored; an explicit value is written as
+sent. `suspend_connector` writes `spec.suspended`, `restart_connector`
 `spec.restartRequestedAt`. The approval writes come later (`set_connector_approval`,
 giantswarm/giantswarm#39602).
 

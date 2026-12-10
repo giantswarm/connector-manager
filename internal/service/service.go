@@ -301,7 +301,8 @@ func withCredential(res *Result, credential *CredentialResult) *Result {
 }
 
 // Update replaces a connector's spec; the approval settings, the suspension
-// and the restart request keep their stored values.
+// and the restart request keep their stored values, and so does an autoStart
+// the spec leaves out (true when none is stored).
 func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
 	defer func() { s.audit(ctx, "update_connector", w, err) }()
 	if spec == nil {

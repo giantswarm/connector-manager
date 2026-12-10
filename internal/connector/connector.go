@@ -159,7 +159,10 @@ func RefuseOwnedOnCreate(spec Spec) error {
 // Replace is stored with its spec replaced by spec: the fields other tools
 // write keep their stored values (spec may repeat them unchanged, as a get
 // answers them), and a header spec sends back as Hidden keeps its stored
-// value; kept names those headers. Metadata stays as stored.
+// value; kept names those headers. An autoStart that spec leaves out or sets
+// to null keeps its stored value, or is true, create_connector's default,
+// when none is stored: the CRD's default, false, would leave the connector's
+// tools unserved after muster's next start. Metadata stays as stored.
 func Replace(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Unstructured, kept []string, err error) {
 	content := runtime.DeepCopyJSONValue(normalize(map[string]any(spec))).(map[string]any)
 	old, _, _ := unstructured.NestedMap(stored.Object, "spec")
@@ -172,6 +175,12 @@ func Replace(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Un
 		delete(content, field)
 		if stays {
 			content[field] = have
+		}
+	}
+	if content["autoStart"] == nil {
+		content["autoStart"] = true
+		if have := old["autoStart"]; have != nil {
+			content["autoStart"] = have
 		}
 	}
 	if headers, ok := content["headers"].(map[string]any); ok {

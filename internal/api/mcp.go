@@ -56,7 +56,7 @@ const specDescription = "A muster MCPServer spec: type (streamable-http or sse),
 // descriptions.
 const specKinds = "Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). " +
 	"A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. " +
-	"Plain header credentials are refused. approval and restartRequestedAt are not written here."
+	"Plain header credentials are refused."
 
 // Info is get_info's answer.
 type Info struct {
@@ -163,7 +163,8 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolCreateConnector,
 		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.",
-			"spec.autoStart is true when left out: muster connects the connector at once; false waits for restart_connector. "+specKinds),
+			"spec.autoStart is true when left out: muster connects the connector at once; false waits for restart_connector. "+specKinds+
+				" approval and restartRequestedAt are not written here."),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
 		requestIDArg(),
@@ -173,7 +174,8 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
 		tooldescmcpgo.Describe("Replace a connector's spec, as you.",
-			"The approval settings, the suspension and the restart request keep their stored values; a header sent as (hidden) keeps its value. "+specKinds),
+			"The approval settings, the suspension and the restart request keep their stored values, and so does a spec.autoStart left out or null; "+
+				"a header sent as (hidden) keeps its value. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
 		requestIDArg(),

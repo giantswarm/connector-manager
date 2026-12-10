@@ -469,7 +469,7 @@ paths:
       summary: Get one connector
       x-mcp-tool: get_connector
     put:
-      description: The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value.
+      description: "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent."
       operationId: updateConnector
       parameters:
         - description: The connector's name (the MCPServer)
