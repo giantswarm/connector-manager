@@ -238,18 +238,26 @@ func loadOAuthSettings() (oauthconfig.Settings, error) {
 	return settings, nil
 }
 
+// deprecatedRequestStateKeys name mcp-oauth's deprecated requestState key:
+// set, it seals in place of the key derived from OAUTH_ENCRYPTION_KEY.
+var deprecatedRequestStateKeys = []string{"OAUTH_REQUEST_STATE_KEY", "OAUTH_REQUEST_STATE_KEY_FILE"}
+
 // newElicitor asks callers to open credential-api's page, sealing the
-// requestState of a 2026-07-28 retry with the key mcp-oauth derives from this
-// server's own OAUTH_ENCRYPTION_KEY (or OAUTH_ENCRYPTION_KEY_FILE).
+// requestState of a 2026-07-28 retry only with the key mcp-oauth derives from
+// this server's own OAUTH_ENCRYPTION_KEY (or OAUTH_ENCRYPTION_KEY_FILE), so a
+// new key invalidates the state in flight.
 func newElicitor(log *slog.Logger) (*api.Elicitor, error) {
-	// The server's own key is required, also where mcp-oauth's deprecated
-	// OAUTH_REQUEST_STATE_KEY would give a sealer without it.
 	encryptor, err := oauthconfig.NewEncryptorFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("OAUTH_ENCRYPTION_KEY: %w", err)
 	}
 	if encryptor == nil {
 		return nil, errors.New("--credential-api-url requires OAUTH_ENCRYPTION_KEY or OAUTH_ENCRYPTION_KEY_FILE: the key that seals the requestState of the credential page's URL elicitation")
+	}
+	for _, name := range deprecatedRequestStateKeys {
+		if os.Getenv(name) != "" {
+			return nil, fmt.Errorf("--credential-api-url refuses %s, mcp-oauth's deprecated requestState key: unset it, the credential page's requestState is sealed with the key derived from OAUTH_ENCRYPTION_KEY", name)
+		}
 	}
 	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
 	if err != nil {
