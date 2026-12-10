@@ -106,12 +106,22 @@ value as `(hidden)`; an update that sends `(hidden)` back keeps the stored value
 muster connects the new connector at once; the CRD's own default, `false`, would leave its tools
 unserved until `restart_connector`. An explicit `false` stays.
 
-`update_connector` replaces the spec and keeps the stored approval settings, `suspended` and
-`restartRequestedAt`: a spec may leave them out or repeat them, and other approval settings are
-refused with a pointer to `set_connector_approval`. A spec that leaves out `autoStart` (or sets it
-to null) keeps the stored value, or gets `true`, the create default, when none is stored; an
-explicit value is written as sent. `suspend_connector` writes `spec.suspended`, `restart_connector`
-`spec.restartRequestedAt`.
+`update_connector` (REST `PATCH /api/v1/connectors/{name}`) changes only the spec fields it sends;
+a field it leaves out keeps its stored value, so two writers that change different fields do not
+erase each other's change. The rules follow agent-manager's `update_agent` where it has one, and
+JSON Merge Patch (RFC 7396) where it has none:
+
+- A field sent replaces its whole value: an object (`auth`, `headers`) or a list (`headersFrom`)
+  too, nested objects do not merge (`update_agent`).
+- `""`, `[]` or `{}` clears a field (`update_agent`); `null` removes it (RFC 7396), also a number
+  or a boolean.
+- A spec without `autoStart` after the change gets `true`, the create default: a left-out
+  `autoStart` keeps its stored value, and `null` sets it back to `true`.
+- The approval settings, `suspended` and `restartRequestedAt` keep their stored values: a spec may
+  leave them out or repeat them unchanged. Anything else, `null` included, is refused, other
+  approval settings with a pointer to `set_connector_approval`.
+
+`suspend_connector` writes `spec.suspended`, `restart_connector` `spec.restartRequestedAt`.
 
 ## Approval settings
 
@@ -152,6 +162,8 @@ again under its name gets another. Callers read nothing into it. `update_connect
 call is refused with `precondition_failed` and nothing is written; read the connector again. REST
 follows RFC 9110 conditional requests: `GET /api/v1/connectors/{name}` answers the etag in an
 `ETag` header, as a quoted entity tag, and the two writes take it in an `If-Match` header (`412`).
+`update_connector` changes only the fields it sends, so an update needs `ifMatch` only when its
+change depends on the values it read.
 
 Every change of a stored connector writes the object it read, with that read's
 `resourceVersion`, so a write made by someone else in between is refused with `conflict`, never
@@ -182,7 +194,7 @@ Every write takes `dryRun` and `mode`.
   (one `MCPServer` of its namespace and name; the namespace may be left out when the
   Kustomization's `spec.targetNamespace` sets it) is refused with `conflict`. A connector without a
   file, written live, goes to git as the live object holds it. `update_connector` writes the live
-  connector with the new spec to git, and replaces the whole file. A Kustomization whose
+  connector with the fields it sends changed to git, and replaces the whole file. A Kustomization whose
   `spec.targetNamespace` would move the connector out of its namespace is refused with
   `invalid_request`. A write, and its dry run, into the directory of a Kustomization that sets
   `spec.postBuild.substituteFrom` is

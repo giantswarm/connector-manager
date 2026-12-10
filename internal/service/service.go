@@ -369,16 +369,16 @@ func withCredential(res *Result, credential *CredentialResult) *Result {
 	return res
 }
 
-// Update replaces a connector's spec; the approval settings, the suspension
-// and the restart request keep their stored values, and so does an autoStart
-// the spec leaves out (true when none is stored).
+// Update changes the fields of a connector's spec that spec sends
+// (connector.Merge): a field it leaves out keeps its stored value; the
+// approval settings, the suspension and the restart request keep theirs.
 func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
 	defer func() { s.audit(ctx, "update_connector", w, err) }()
 	if spec == nil {
 		return nil, fmt.Errorf("%w: spec is required", apperr.ErrInvalid)
 	}
 	return s.modify(ctx, &w, "update_connector", "update", "Update", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, []string, error) {
-		return connector.Replace(stored, spec)
+		return connector.Merge(stored, spec)
 	})
 }
 

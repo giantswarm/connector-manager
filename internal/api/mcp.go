@@ -208,11 +208,11 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 	), t.credentials.run(t.create))
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
-		tooldescmcpgo.Describe("Replace a connector's spec, as you.",
-			"The approval settings, the suspension and the restart request keep their stored values, and so does a spec.autoStart left out or null; "+
-				"a header sent as (hidden) keeps its value. "+specKinds),
+		tooldescmcpgo.Describe("Change a connector's spec fields passed, as you; others stay.",
+			"A field passed replaces its whole value; \"\", [] or {} clears it, null removes it (autoStart: true). "+
+				"Approval, suspension, restart and a header sent as (hidden) stay. "+specKinds),
 		nameArg(), namespaceArg(),
-		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
 		ifMatchArg(),
 		requestIDArg(),
 		writeArgs(),

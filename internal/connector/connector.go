@@ -171,35 +171,49 @@ func RefuseOwnedOnCreate(spec Spec) error {
 	return nil
 }
 
-// Replace is stored with its spec replaced by spec: the fields other tools
-// write keep their stored values (spec may repeat them unchanged, as a get
-// answers them), and a header spec sends back as Hidden keeps its stored
-// value; kept names those headers. An autoStart that spec leaves out or sets
-// to null keeps its stored value, or is true, create_connector's default,
-// when none is stored: the CRD's default, false, would leave the connector's
-// tools unserved after muster's next start. Metadata stays as stored.
-func Replace(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Unstructured, kept []string, err error) {
-	content := runtime.DeepCopyJSONValue(normalize(map[string]any(spec))).(map[string]any)
-	old, _, _ := unstructured.NestedMap(stored.Object, "spec")
+// Merge is stored with the fields spec sends written over its spec. A field
+// spec leaves out keeps its stored value. A field sent replaces the whole
+// value, an object or a list too, as update_agent's fields do; "", [] and {}
+// clear it, as in update_agent, and null removes it, as in JSON Merge Patch
+// (RFC 7396). The fields other tools write keep their stored values: spec may
+// repeat them unchanged, as a get answers them, and anything else, null
+// included, is refused. A header sent back as Hidden keeps its stored value;
+// kept names the headers whose stored values stay. A merged spec without
+// autoStart gets true, create_connector's default: the CRD's default, false,
+// would leave the connector's tools unserved after muster's next start.
+// Metadata stays as stored.
+func Merge(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Unstructured, kept []string, err error) {
+	sent, _ := runtime.DeepCopyJSONValue(normalize(map[string]any(spec))).(map[string]any)
+	content, _, _ := unstructured.NestedMap(stored.Object, "spec")
+	if content == nil {
+		content = map[string]any{}
+	}
 	for field, why := range ownedElsewhere {
-		want, sent := content[field]
-		have, stays := old[field]
-		if sent && (!stays || !reflect.DeepEqual(want, normalize(have))) {
+		want, ok := sent[field]
+		if !ok {
+			continue
+		}
+		have, stays := content[field]
+		if !stays || !reflect.DeepEqual(want, normalize(have)) {
 			return nil, nil, fmt.Errorf("%w: spec.%s: %s; send it unchanged or leave it out", apperr.ErrInvalid, field, why)
 		}
-		delete(content, field)
-		if stays {
-			content[field] = have
+		delete(sent, field)
+	}
+	oldHeaders, _, _ := unstructured.NestedStringMap(content, "headers")
+	if _, ok := sent["headers"]; !ok {
+		kept = slices.Sorted(maps.Keys(oldHeaders))
+	}
+	for field, value := range sent {
+		if cleared(value) {
+			delete(content, field)
+			continue
 		}
+		content[field] = value
 	}
 	if content["autoStart"] == nil {
 		content["autoStart"] = true
-		if have := old["autoStart"]; have != nil {
-			content["autoStart"] = have
-		}
 	}
-	if headers, ok := content["headers"].(map[string]any); ok {
-		oldHeaders, _, _ := unstructured.NestedStringMap(old, "headers")
+	if headers, ok := sent["headers"].(map[string]any); ok {
 		for name, value := range headers {
 			if value != Hidden {
 				continue
@@ -215,6 +229,22 @@ func Replace(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Un
 	out = stored.DeepCopy()
 	out.Object["spec"] = content
 	return out, kept, nil
+}
+
+// cleared reports whether an update's value of a field removes it: null, "",
+// [] or {}.
+func cleared(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return true
+	case string:
+		return v == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
 }
 
 // normalize round-trips v through JSON, so a value read from the API and one

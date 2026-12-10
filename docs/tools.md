@@ -380,9 +380,9 @@ muster disconnects a suspended connector.
 ## `update_connector`
 
 ```text
-Replace a connector's spec, as you.
+Change a connector's spec fields passed, as you; others stay.
 
-The approval settings, the suspension and the restart request keep their stored values, and so does a spec.autoStart left out or null; a header sent as (hidden) keeps its value. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
+A field passed replaces its whole value; "", [] or {} clears it, null removes it (autoStart: true). Approval, suspension, restart and a header sent as (hidden) stay. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
 ```
 
 ```json
@@ -418,7 +418,7 @@ The approval settings, the suspension and the restart request keep their stored 
     },
     "spec": {
       "additionalProperties": true,
-      "description": "A muster MCPServer spec: type (streamable-http or sse), url, description, toolPrefix, timeout, headers, headersFrom, auth",
+      "description": "A muster MCPServer spec: type (streamable-http or sse), url, description, toolPrefix, timeout, headers, headersFrom, auth; only the fields passed",
       "properties": {},
       "type": "object"
     }
