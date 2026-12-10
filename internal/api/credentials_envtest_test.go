@@ -238,9 +238,8 @@ func TestEnvtestCredentials(t *testing.T) {
 		text, isErr := h.tool("orgadmin", ToolCreateConnector, args)
 		require.True(t, isErr, text)
 		op := api.latest(t)
-		assert.True(t, strings.HasPrefix(text, "url_elicitation_required: Enter the API key of header X-API-Key on credential-api's page."), text)
+		assert.True(t, strings.HasPrefix(text, "Enter the API key of header X-API-Key on credential-api's page."), text)
 		assert.NotContains(t, text, pageOrigin, "the page's URL does not pass through the model")
-		assert.Contains(t, text, "Dev Portal")
 		assert.Equal(t, client.Request{ // #nosec G101 -- a Secret's name, no value
 			RequestID: op.request.RequestID, Person: client.Person{Issuer: "https://dex.example.test", Subject: "orgadmin"},
 			Namespace: orgNS, GenerateName: "tenant-credential-connector-search-", Mode: client.ModeApply, Verb: client.VerbCreate,
@@ -457,10 +456,11 @@ func TestEnvtestCredentials(t *testing.T) {
 
 // TestEnvtestCredentialElicitation is the shape of a pending value for each
 // protocol revision: an input request of the tool result from 2026-07-28,
-// whose URL mode params carry no elicitationId; -32042
-// URLElicitationRequiredError, whose elicitations carry one, for a 2025-11-25
-// client that declared URL elicitation; and a refusal without the page's link
-// for any other. The client repeats the call once the value is saved.
+// whose URL mode params carry no elicitationId, with a requestState sealed
+// for the person and the call; -32042 URLElicitationRequiredError, whose
+// elicitations carry one, for a 2025-11-25 client that declared URL
+// elicitation; and a refusal without the page's link for any other. The
+// client repeats the call once the value is saved.
 func TestEnvtestCredentialElicitation(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS not set; run via `make test-envtest`")
@@ -486,11 +486,17 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		assert.Equal(t, op.status.URL, params["url"])
 		assert.NotContains(t, params, "elicitationId", "2026-07-28 removed elicitationId from URL mode params")
 
+		require.NotEmpty(t, result["requestState"])
+
 		declined := modernMeta(true)
 		declined["inputResponses"] = map[string]any{credentialInputPrefix + op.status.ID: map[string]any{"action": "decline"}}
+		declined["requestState"] = result["requestState"]
+		replayed := h.rawCall(h.as("orgeditor"), toolCall(ToolCreateConnector, args("modern"), declined))
+		require.NotNil(t, replayed["error"], "the requestState is sealed for orgadmin: %v", replayed)
+		assert.EqualValues(t, mcp.INVALID_PARAMS, replayed["error"].(map[string]any)["code"])
 		response = h.rawCall(h.as("orgadmin"), toolCall(ToolCreateConnector, args("modern"), declined))
 		result = response["result"].(map[string]any)
-		assert.Equal(t, true, result["isError"])
+		assert.Equal(t, true, result["isError"], response)
 		h.assertAbsent(orgNS, "modern")
 
 		api.save(t, "orgadmin", op.status.ID, saveOptions{})
@@ -509,7 +515,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		require.Len(t, elicitations, 1)
 		op := api.latest(t)
 		assert.Equal(t, op.status.URL, elicitations[0].(map[string]any)["url"])
-		assert.Equal(t, op.status.ID, elicitations[0].(map[string]any)["elicitationId"])
+		assert.NotEmpty(t, elicitations[0].(map[string]any)["elicitationId"])
 
 		api.save(t, "orgadmin", op.status.ID, saveOptions{})
 		_, reconnected := h.legacySession(mcp.ProtocolVersion20251125, true)
@@ -518,7 +524,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		h.get(orgNS, "legacy")
 	})
 
-	t.Run("without URL elicitation: a refusal without the page's URL, pointing to a client with URL elicitation or the Dev Portal", func(t *testing.T) {
+	t.Run("without URL elicitation: a refusal without the page's URL", func(t *testing.T) {
 		_, ctx := h.legacySession(mcp.ProtocolVersion20251125, false)
 		response := h.rawCall(ctx, toolCall(ToolCreateConnector, args("plain"), nil))
 		require.Nil(t, response["error"], response)
@@ -528,7 +534,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		content := result["content"].([]any)
 		require.Len(t, content, 1, "no resource link")
 		text := content[0].(map[string]any)["text"].(string)
-		assert.Contains(t, text, "Repeat the call from a client with URL elicitation support, or make the change in the Dev Portal.")
+		assert.True(t, strings.HasPrefix(text, "Enter the API key of header X-API-Key on credential-api's page."), text)
 		raw, err := json.Marshal(response)
 		require.NoError(t, err)
 		assert.NotContains(t, string(raw), pageOrigin)

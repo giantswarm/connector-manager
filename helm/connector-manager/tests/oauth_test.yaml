@@ -1,0 +1,98 @@
+suite: mcp-oauth settings from helm-mcp-lib's layout
+templates:
+  - templates/deployment.yaml
+release:
+  name: connector-manager
+  namespace: agent-platform
+set:
+  global:
+    domain: example.test
+    identity:
+      issuerUrl: https://dex.example.test
+      clientId: agent-platform
+      kubernetes:
+        audiences: [dex-k8s-authenticator]
+      ca:
+        secretName: dex-ca
+  oauth:
+    resourceServer:
+      authorizationServers: [https://dex.example.test]
+    encryptionKey:
+      secretKeyRef:
+        name: connector-manager-oauth
+  credentials:
+    apiURL: http://credential-api.agent-platform-credential-api.svc:8080
+tests:
+  - it: trusts the OpenID Provider's ID tokens for the portal's client and the Kubernetes audiences, and runs no authorization server
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name=="OAUTH_TRUSTED_ISSUERS")].value
+          value: '[{"acceptedTypHeaders":["","JWT"],"allowPrivateIPJWKSHosts":["dex.example.test"],"audiences":["agent-platform","dex-k8s-authenticator"],"caFile":"/etc/mcp-oauth/openid-provider-ca.crt","issuer":"https://dex.example.test","jwksURI":"https://dex.example.test/keys","openIDProvider":true}]'
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ISSUER, value: https://connector-manager.example.test}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_AUTHORIZATION_SERVERS, value: https://dex.example.test}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ENABLE_AUTHORIZATION_SERVER, value: "false"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, value: "false"}
+
+  - it: mounts this server's own key and the provider's CA as files the non-root server reads through fsGroup
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ENCRYPTION_KEY_FILE, value: /etc/mcp-oauth/encryption-key}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: oauth, mountPath: /etc/mcp-oauth, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oauth
+            projected:
+              defaultMode: 0440
+              sources:
+                - secret: {name: dex-ca, items: [{key: ca.crt, path: openid-provider-ca.crt}]}
+                - secret: {name: connector-manager-oauth, items: [{key: encryption-key, path: encryption-key}]}
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 1000
+
+  - it: refuses credential-api without this server's own key, which seals the URL elicitation's requestState
+    set:
+      oauth.encryptionKey.secretKeyRef.name: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: credentials.apiURL requires oauth.encryptionKey.secretKeyRef.name
+
+  - it: refuses a required audience muster's forwarded token carries but the derived trusted issuer does not accept
+    set:
+      muster.mcpServer.auth.requiredAudiences: [kubernetes]
+    asserts:
+      - failedTemplate:
+          errorPattern: muster.mcpServer.auth.requiredAudiences names kubernetes, which the trusted issuer derived
+
+  - it: accepts that audience once the trusted issuers are listed
+    set:
+      muster.mcpServer.auth.requiredAudiences: [kubernetes]
+      oauth.resourceServer.trustedIssuers:
+        - issuer: https://dex.example.test
+          jwksURI: https://dex.example.test/keys
+          audiences: [agent-platform, kubernetes]
+          acceptedTypHeaders: ["", JWT]
+          openIDProvider: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[?(@.name=="OAUTH_TRUSTED_ISSUERS")].value
+          value: '[{"acceptedTypHeaders":["","JWT"],"audiences":["agent-platform","kubernetes"],"issuer":"https://dex.example.test","jwksURI":"https://dex.example.test/keys","openIDProvider":true}]'
+
+  - it: refuses the old oauth.idp layout instead of ignoring it
+    set:
+      oauth.idp.issuer: https://dex.example.test
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'idp' not allowed"

@@ -20,6 +20,9 @@ import (
 	"github.com/giantswarm/gitops-commit/forge/forgetest"
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-oauth/requeststate"
+	"github.com/giantswarm/mcp-oauth/security"
+	"github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
@@ -769,7 +772,7 @@ func newHarness(t *testing.T) *harness {
 		"apps/connector-manager/agent-platform.elsewhere.yaml": []byte(inGit("elsewhere", "https://elsewhere.example.com/mcp")),
 	})
 	h.remote.AddBranch(forgedRepo, "main", map[string][]byte{"forged/kustomization.yaml": []byte("resources: []\n")})
-	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: h.remote}, nil }, "github-app",
+	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return h.remote, nil }, "github-app",
 		func(context.Context) (*gitops.GitHubUserAccessToken, error) {
 			return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
 		}, clients.own.Dynamic)
@@ -777,12 +780,27 @@ func newHarness(t *testing.T) *harness {
 	require.NoError(t, err)
 	svc := service.New(clients, service.Config{DefaultNamespace: platformNS, NamespaceSelector: selector}, slog.New(slog.NewJSONHandler(h.logs, nil))).WithCommitter(committer)
 	h.svc = svc
-	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"})
+	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"}, WithElicitor(newTestElicitor(t)))
 	mux := http.NewServeMux()
 	NewREST(svc, buildinfo.Info{Version: "test"}, nil).Register(mux)
 	h.rest = mux
 	h.waitForPolicy()
 	return h
+}
+
+// newTestElicitor seals requestState with a key made for the run, as the
+// server does with the key of its OAUTH_ENCRYPTION_KEY.
+func newTestElicitor(t *testing.T) *Elicitor {
+	t.Helper()
+	secret, err := security.GenerateKey()
+	require.NoError(t, err)
+	ring, err := security.NewKeyRing(security.Key{ID: 1, Secret: secret})
+	require.NoError(t, err)
+	sealer, err := requeststate.New(ring)
+	require.NoError(t, err)
+	elicitor, err := mcpgo.New(sealer)
+	require.NoError(t, err)
+	return elicitor
 }
 
 func clientsOf(t *testing.T, cfg *rest.Config) *kube.Clients {

@@ -61,14 +61,18 @@ the API server fills in. A value is entered only on credential-api's page, never
    create Secrets in the namespace is refused (`forbidden`, "needs an organization admin") before
    any page opens;
 2. it opens a credential-api `create` operation for the person, bound to the person, the OAuth
-   client, the tool and its arguments (never the MCP session), and answers with its page: from MCP
-   2026-07-28 an `elicitation/create` input request of the tool result, without `elicitationId`; for
-   a 2025-11-25 client that declared URL elicitation `-32042 URLElicitationRequiredError`. No
-   `notifications/elicitation/complete` is sent (a MAY in 2025-11-25, removed in 2026-07-28): the
-   client repeats the call once the person is done; any other client gets a refusal
-   without the page's URL, which would pass through the model, telling the person to use a client
-   with URL elicitation support or the Dev Portal. REST answers `202` with
-   `credential.elicitation`, for the portal to open;
+   client, the tool and its arguments (never the MCP session), and asks the person to open its page
+   through mcp-toolkit's URL elicitation (`urlelicitation`): from MCP 2026-07-28 an
+   `elicitation/create` input request of the tool result, without `elicitationId`, with a
+   `requestState` sealed for the person and the OAuth client by the key mcp-oauth derives from this
+   server's own `OAUTH_ENCRYPTION_KEY`. The client sends that `requestState` back with its answer
+   on the repeated call; a declined or cancelled page then writes nothing. A 2025-11-25 client that
+   declared URL elicitation gets `-32042 URLElicitationRequiredError` with a random `elicitationId`.
+   No `notifications/elicitation/complete` is sent (a MAY in 2025-11-25, removed in 2026-07-28):
+   the client repeats the call once the person is done. Any other client gets the library's
+   refusal, without the page's URL, which would pass through the model: what to enter (and, for an
+   OAuth client, the redirect URI to register first), and to retry from an MCP client that supports
+   URL mode elicitation. REST answers `202` with `credential.elicitation`, for the portal to open;
 3. on the repeated call, once the operation's `Complete` condition is `True`, the reference names
    the Secret credential-api generated (`credential.secretName`): in mode apply credential-api wrote
    it as the person, and the connector is written; in mode commit the pull request carries the

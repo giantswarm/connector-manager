@@ -1,5 +1,365 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$defs": {
+        "oauth.schema.json": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {
+                "keyRef": {
+                    "type": "object",
+                    "description": "A key of a Secret or ConfigMap in the release namespace.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "key": {
+                            "type": "string"
+                        },
+                        "name": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "trustedIssuer": {
+                    "type": "object",
+                    "description": "An issuer whose JWTs are accepted; mcp-oauth's trusted issuer object, with certificateAuthority in place of caFile.",
+                    "required": [
+                        "issuer",
+                        "jwksURI",
+                        "audiences"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "acceptedTypHeaders": {
+                            "type": "array",
+                            "description": "JWT typ values; mcp-oauth's default is at+jwt (RFC 9068).",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "allowPrivateIPJWKSHosts": {
+                            "type": "array",
+                            "description": "Hostnames whose JWKS endpoint may resolve to a private address.",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "allowedClaims": {
+                            "type": "object",
+                            "description": "Claim name to exact value or glob pattern.",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        },
+                        "audiences": {
+                            "type": "array",
+                            "description": "Accepted aud values.",
+                            "items": {
+                                "type": "string"
+                            },
+                            "minItems": 1
+                        },
+                        "certificateAuthority": {
+                            "type": "object",
+                            "description": "CA bundle for the JWKS endpoint, from a Secret or a ConfigMap the release owns.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "configMapKeyRef": {
+                                    "$ref": "#/$defs/oauth.schema.json/$defs/keyRef"
+                                },
+                                "secretKeyRef": {
+                                    "$ref": "#/$defs/oauth.schema.json/$defs/keyRef"
+                                }
+                            },
+                            "maxProperties": 1,
+                            "minProperties": 1
+                        },
+                        "issuer": {
+                            "type": "string",
+                            "description": "https issuer identifier, no query or fragment."
+                        },
+                        "jwksURI": {
+                            "type": "string",
+                            "description": "https JWKS endpoint."
+                        },
+                        "openIDProvider": {
+                            "type": "boolean",
+                            "description": "True for the OpenID Provider people sign in with, whose bearers are their ID tokens."
+                        },
+                        "subjectClaim": {
+                            "type": "string",
+                            "description": "sub (the default) or email, accepted only when email_verified is true.",
+                            "enum": [
+                                "",
+                                "sub",
+                                "email"
+                            ]
+                        }
+                    }
+                }
+            },
+            "type": "object",
+            "title": "oauth",
+            "description": "mcp-oauth settings of an MCP server, in the two roles RFC 6749 defines. Rendered into mcp-oauth's OAUTH_* environment variables; secrets are Secret keys mounted as files (OAUTH_*_FILE).",
+            "additionalProperties": false,
+            "properties": {
+                "authorizationServer": {
+                    "type": "object",
+                    "description": "This server's own authorization server: people sign in through its OpenID Provider and MCP clients get tokens from this server.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "clientIDMetadataDocuments": {
+                            "type": "object",
+                            "description": "Client ID Metadata Documents (MCP).",
+                            "additionalProperties": false,
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean",
+                                    "description": "Accept URL client IDs (OAUTH_ENABLE_CLIENT_ID_METADATA_DOCUMENTS).",
+                                    "default": true
+                                }
+                            }
+                        },
+                        "dynamicClientRegistration": {
+                            "type": "object",
+                            "description": "RFC 7591 Dynamic Client Registration.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean",
+                                    "description": "Serve /oauth/register (OAUTH_ENABLE_DYNAMIC_CLIENT_REGISTRATION).",
+                                    "default": false
+                                },
+                                "initialAccessToken": {
+                                    "type": "object",
+                                    "description": "The RFC 7591 initial access token a registration must present.",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "secretKeyRef": {
+                                            "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
+                                            "description": "Secret key with the token (OAUTH_INITIAL_ACCESS_TOKEN_FILE). Empty name sets none.",
+                                            "default": {
+                                                "key": "token",
+                                                "name": ""
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "enabled": {
+                            "type": "boolean",
+                            "description": "Run the authorization server. Off makes the server a resource server only (OAUTH_ENABLE_AUTHORIZATION_SERVER=false).",
+                            "default": true
+                        },
+                        "endpoints": {
+                            "type": "object",
+                            "description": "Optional endpoints; revocation (RFC 7009) is always served.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "clientConfiguration": {
+                                    "type": "boolean",
+                                    "description": "RFC 7592 client configuration endpoint (OAUTH_ENABLE_CLIENT_CONFIGURATION_ENDPOINT); needs dynamicClientRegistration.enabled.",
+                                    "default": false
+                                },
+                                "introspection": {
+                                    "type": "boolean",
+                                    "description": "RFC 7662 token introspection (OAUTH_ENABLE_INTROSPECTION_ENDPOINT).",
+                                    "default": false
+                                },
+                                "userinfo": {
+                                    "type": "boolean",
+                                    "description": "OpenID Connect Core 5.3 UserInfo endpoint (OAUTH_ENABLE_USERINFO_ENDPOINT).",
+                                    "default": false
+                                }
+                            }
+                        },
+                        "issuer": {
+                            "type": "string",
+                            "description": "This server's issuer identifier (OAUTH_ISSUER, RFC 8414) and the base of its endpoints; https, or http on loopback. Empty uses https://<fullname>.<global.domain>.",
+                            "default": ""
+                        },
+                        "openIDProvider": {
+                            "type": "object",
+                            "description": "The OpenID Provider people sign in with.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "description": "dex or google (OAUTH_PROVIDER). Empty uses global.identity.type, else dex.",
+                                    "enum": [
+                                        "",
+                                        "dex",
+                                        "google"
+                                    ],
+                                    "default": ""
+                                },
+                                "certificateAuthority": {
+                                    "type": "object",
+                                    "description": "CA bundle of a Dex that serves a private certificate (OAUTH_DEX_CA_FILE), added to system trust.",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "secretKeyRef": {
+                                            "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
+                                            "description": "Secret key with the PEM bundle. Empty name uses global.identity.ca.",
+                                            "default": {
+                                                "key": "ca.crt",
+                                                "name": ""
+                                            }
+                                        }
+                                    }
+                                },
+                                "client": {
+                                    "type": "object",
+                                    "description": "This server's OAuth client at the OpenID Provider.",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "id": {
+                                            "type": "string",
+                                            "description": "Client ID (OAUTH_DEX_CLIENT_ID, OAUTH_GOOGLE_CLIENT_ID). Empty uses global.identity.clientId for dex.",
+                                            "default": ""
+                                        },
+                                        "secretKeyRef": {
+                                            "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
+                                            "description": "Secret key with the client secret (OAUTH_DEX_CLIENT_SECRET_FILE, OAUTH_GOOGLE_CLIENT_SECRET_FILE). Empty name uses global.identity.existingSecret with the key <type>-client-secret.",
+                                            "default": {
+                                                "key": "client-secret",
+                                                "name": ""
+                                            }
+                                        }
+                                    }
+                                },
+                                "connectorID": {
+                                    "type": "string",
+                                    "description": "Dex connector that skips Dex's connector choice (OAUTH_DEX_CONNECTOR_ID), for example github.",
+                                    "default": ""
+                                },
+                                "issuer": {
+                                    "type": "string",
+                                    "description": "The OpenID Provider's issuer (OAUTH_DEX_ISSUER_URL). Empty uses global.identity.issuerUrl for dex and https://accounts.google.com for google.",
+                                    "default": ""
+                                },
+                                "scopes": {
+                                    "type": "array",
+                                    "description": "Scopes requested from Dex (OAUTH_DEX_SCOPES); a list must contain openid. Empty uses mcp-oauth's default.",
+                                    "items": {
+                                        "type": "string"
+                                    },
+                                    "default": []
+                                }
+                            }
+                        },
+                        "storage": {
+                            "type": "object",
+                            "description": "Where sessions and tokens are stored.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "description": "memory or valkey (OAUTH_STORAGE_BACKEND). memory is per pod and lost on restart, so it needs one replica.",
+                                    "enum": [
+                                        "memory",
+                                        "valkey"
+                                    ],
+                                    "default": "memory"
+                                },
+                                "valkey": {
+                                    "type": "object",
+                                    "description": "The Valkey server, with type valkey.",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "address": {
+                                            "type": "string",
+                                            "description": "host:port (OAUTH_VALKEY_ADDR); required with type valkey.",
+                                            "default": ""
+                                        },
+                                        "password": {
+                                            "type": "object",
+                                            "description": "The Valkey password.",
+                                            "additionalProperties": false,
+                                            "properties": {
+                                                "secretKeyRef": {
+                                                    "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
+                                                    "description": "Secret key with the password (OAUTH_VALKEY_PASSWORD_FILE). Empty name sets none.",
+                                                    "default": {
+                                                        "key": "password",
+                                                        "name": ""
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "tls": {
+                                            "type": "boolean",
+                                            "description": "Connect with TLS (OAUTH_VALKEY_TLS).",
+                                            "default": true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Render the OAuth environment, volume and mount. False renders no OAuth configuration; the application controls whether authentication is enabled.",
+                    "default": true
+                },
+                "encryptionKey": {
+                    "type": "object",
+                    "description": "This server's own 32-byte key, base64 or hex (OAUTH_ENCRYPTION_KEY). mcp-oauth encrypts stored tokens with it and derives its other keys from it, among them the key that seals the requestState of URL mode elicitation and the access token signing key. Give each server its own key; changing it invalidates what it sealed or signed.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "secretKeyRef": {
+                            "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
+                            "description": "Secret key with the key (OAUTH_ENCRYPTION_KEY_FILE); required with storage type valkey and for URL mode elicitation.",
+                            "default": {
+                                "key": "encryption-key",
+                                "name": ""
+                            }
+                        }
+                    }
+                },
+                "resourceServer": {
+                    "type": "object",
+                    "description": "The protected resource: which tokens are accepted.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "additionalResources": {
+                            "type": "array",
+                            "description": "Further protected resources on the main resource's origin, each by its full URL (OAUTH_ADDITIONAL_RESOURCES, RFC 9728).",
+                            "items": {
+                                "type": "string"
+                            },
+                            "default": []
+                        },
+                        "authorizationServers": {
+                            "type": "array",
+                            "description": "Issuer identifiers the main resource's metadata advertises (OAUTH_AUTHORIZATION_SERVERS, RFC 9728 authorization_servers): this server's issuer or a trusted issuer. Empty advertises this server's issuer; required with authorizationServer.enabled false.",
+                            "items": {
+                                "type": "string"
+                            },
+                            "default": []
+                        },
+                        "requireResourceAccessTokens": {
+                            "type": "boolean",
+                            "description": "Require access tokens issued for this protected resource (OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, MCP authorization, RFC 8707). Set false only for explicit ID-token compatibility; that mode does not meet MCP resource audience binding requirements.",
+                            "default": true
+                        },
+                        "resource": {
+                            "type": "string",
+                            "description": "The main protected resource, by its full URL (OAUTH_RESOURCE, RFC 8707), normally the MCP endpoint URL. Empty uses the issuer.",
+                            "default": ""
+                        },
+                        "trustedIssuers": {
+                            "type": "array",
+                            "description": "Explicit JWT trust anchors (OAUTH_TRUSTED_ISSUERS), set only by installation administrators. With requireResourceAccessTokens true, accepted access-token audiences must name the protected resource. With false and an empty list, derive ID-token compatibility for authorizationServer.openIDProvider from its client ID and global.identity.kubernetes.audiences.",
+                            "items": {
+                                "$ref": "#/$defs/oauth.schema.json/$defs/trustedIssuer"
+                            },
+                            "default": []
+                        }
+                    }
+                }
+            }
+        }
+    },
     "type": "object",
     "additionalProperties": false,
     "properties": {
@@ -40,7 +400,7 @@
             "properties": {
                 "apiURL": {
                     "type": "string",
-                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled`, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in."
+                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled` with `oauth.encryptionKey`, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in."
                 },
                 "audience": {
                     "type": "string",
@@ -110,6 +470,11 @@
         },
         "helm": {
             "type": "object",
+            "additionalProperties": true
+        },
+        "helm-mcp-lib": {
+            "type": "object",
+            "description": "The key Helm adds for the helm-mcp-lib dependency; the library reads the chart's own values, not this.",
             "additionalProperties": true
         },
         "httpRoute": {
@@ -246,7 +611,7 @@
                                 },
                                 "requiredAudiences": {
                                     "type": "array",
-                                    "description": "Audiences muster requests at login for the Kubernetes API server; empty is `global.identity.kubernetes.audiences`.",
+                                    "description": "Audiences muster requests at login for the Kubernetes API server; empty is `global.identity.kubernetes.audiences`. The trusted issuer must accept each: an audience the derived one does not accept fails the render until `oauth.resourceServer.trustedIssuers` lists it.",
                                     "items": {
                                         "type": "string"
                                     }
@@ -392,51 +757,14 @@
             }
         },
         "oauth": {
+            "$ref": "#/$defs/oauth.schema.json",
             "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "enabled": {
-                    "type": "boolean",
-                    "description": "Require the person's ID token on both listeners and act as the person at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only."
-                },
-                "idp": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "properties": {
-                        "audiences": {
-                            "type": "array",
-                            "description": "Audiences of the ID tokens accepted besides `muster.mcpServer.auth.requiredAudiences`; empty is `global.identity.clientId`, the portal's client.",
-                            "items": {
-                                "type": "string"
-                            }
-                        },
-                        "caSecret": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "key": {
-                                    "type": "string"
-                                },
-                                "name": {
-                                    "type": "string",
-                                    "description": "Secret with the CA bundle of a provider with a private certificate."
-                                }
-                            }
-                        },
-                        "issuer": {
-                            "type": "string",
-                            "description": "Issuer of the OpenID Provider people sign in with (Dex); empty is `global.identity.issuerUrl`."
-                        }
-                    }
-                },
-                "issuer": {
-                    "type": "string",
-                    "description": "Public base URL of this server (`OAUTH_ISSUER`); empty derives `https://<fullname>.<global.domain>`."
-                }
-            }
+            "description": "mcp-oauth's settings in helm-mcp-lib's layout (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`, `oauth.encryptionKey`; see helm-mcp-lib's `oauth` schema), rendered into the `OAUTH_*` environment by the library. connector-manager is a resource server only: it requires the person's ID token on both listeners, validates it against the OpenID Provider's keys and presents it at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only. The schema is the library's `oauth` schema at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal.",
+            "unevaluatedProperties": false
         },
         "podSecurityContext": {
             "type": "object",
+            "description": "The pod's securityContext over helm-mcp-lib's defaults, whose fsGroup lets the server read the 0440 files of the `oauth` volume.",
             "additionalProperties": false,
             "properties": {
                 "runAsNonRoot": {

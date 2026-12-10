@@ -347,11 +347,11 @@ func (c *Committer) reach(ctx context.Context, req Request) (location, Remote, *
 	if err != nil {
 		return location{}, nil, nil, c.commitError(err)
 	}
-	reachable, err := remote.Reachable(ctx, loc.Repository)
+	readable, err := remote.CanReadRepository(ctx, loc.Repository)
 	if err != nil {
 		return location{}, nil, nil, c.commitError(err)
 	}
-	if !reachable {
+	if !readable {
 		return location{}, nil, nil, fmt.Errorf("%w: the GitHub App you granted in muster as %s does not reach %s, where connector %s/%s goes (GitHub answers 404 for a repository the App is not installed on, or that you cannot see): an owner of %s installs the App on it with contents and pull requests read and write, then call again",
 			ErrRepositoryUnavailable, c.grantApp, loc.Repository, req.Namespace, obj.GetName(), loc.Repository.Owner)
 	}

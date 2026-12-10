@@ -1,0 +1,22 @@
+suite: network policies
+release:
+  name: connector-manager
+  namespace: agent-platform
+set:
+  global:
+    domain: example.test
+    identity:
+      issuerUrl: https://dex.example.test
+      clientId: agent-platform
+  oauth:
+    resourceServer:
+      authorizationServers: [https://dex.example.test]
+tests:
+  - it: renders no CiliumNetworkPolicy, also when the platform's values turn helm-mcp-lib's on, so muster keeps the MCP port
+    set:
+      ciliumNetworkPolicy.enabled: true
+    asserts:
+      - containsDocument:
+          kind: CiliumNetworkPolicy
+          apiVersion: cilium.io/v2
+        not: true

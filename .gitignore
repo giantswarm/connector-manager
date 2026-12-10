@@ -4,6 +4,8 @@
 /connector-manager-darwin-*
 /build/
 /dist/
+# the chart's dependencies, from Chart.lock (helm dependency build)
+/helm/connector-manager/charts/
 # editor / OS
 .idea/
 .vscode/

@@ -4,21 +4,17 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"reflect"
 
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/giantswarm/mcp-oauth/handler"
-	"github.com/giantswarm/mcp-toolkit/httpx"
+	"github.com/giantswarm/mcp-toolkit/openapi"
 
 	spec "github.com/giantswarm/connector-manager/api"
-	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/connector"
 	"github.com/giantswarm/connector-manager/internal/gitops"
@@ -30,7 +26,8 @@ const Prefix = "/api/v1"
 
 const maxBodyBytes = 1 << 20
 
-// REST serves the JSON API.
+// REST serves the JSON API through mcp-toolkit's openapi (huma): the Go types
+// below are the contract, and api/openapi.yaml is generated from them.
 type REST struct {
 	svc   *service.Service
 	build buildinfo.Info
@@ -47,64 +44,305 @@ func NewREST(svc *service.Service, build buildinfo.Info, log *slog.Logger) *REST
 
 // Register mounts the routes on mux.
 func (h *REST) Register(mux *http.ServeMux) {
+	h.mount(mux)
 	mux.HandleFunc("GET "+Prefix+"/openapi.yaml", h.getOpenAPI)
-	mux.HandleFunc("GET "+Prefix+"/info", h.getInfo)
-	mux.HandleFunc("GET "+Prefix+"/connectors", h.list)
-	mux.HandleFunc("POST "+Prefix+"/connectors", h.create)
-	mux.HandleFunc("GET "+Prefix+"/connectors/{name}", h.get)
-	mux.HandleFunc("PUT "+Prefix+"/connectors/{name}", h.update)
-	mux.HandleFunc("DELETE "+Prefix+"/connectors/{name}", h.deleteConnector)
-	mux.HandleFunc("POST "+Prefix+"/connectors/{name}/suspend", h.suspend)
-	mux.HandleFunc("POST "+Prefix+"/connectors/{name}/restart", h.restart)
 }
 
-// writeRequest is the body of the write routes. Name is create's; the
-// other routes take it from the path.
-type writeRequest struct {
-	Name      string          `json:"name,omitempty"`
-	Namespace string          `json:"namespace,omitempty"`
-	Spec      json.RawMessage `json:"spec,omitempty"`
-	DryRun    bool            `json:"dryRun,omitempty"`
-	Mode      string          `json:"mode,omitempty"`
-	// Suspended is suspend's: true (the default) suspends, false resumes.
-	Suspended *bool `json:"suspended,omitempty"`
-	// RequestID is create's and update's: it starts a new key entry after one
-	// was cancelled or ended uncertain.
-	RequestID string `json:"requestId,omitempty"`
+// mount registers the operations on mux and answers the API they make up,
+// whose document api/openapi.yaml is.
+func (h *REST) mount(mux *http.ServeMux) huma.API {
+	config := openapi.Config("connector-manager API", "1.0.0")
+	config.Info.Description = apiDescription
+	config.Servers = []*huma.Server{{URL: "/"}}
+	config.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", schemaName)
+	api := humago.New(mux, config)
+	api.OpenAPI().AddOperation(&huma.Operation{
+		OperationID: "getOpenAPI", Method: http.MethodGet, Path: Prefix + "/openapi.yaml", Summary: "This document",
+		Responses: map[string]*huma.Response{"200": {Description: "The OpenAPI document", Content: map[string]*huma.MediaType{"application/yaml": {}}}},
+	})
+
+	huma.Register(api, operation(http.MethodGet, "getInfo", ToolGetInfo, "/info",
+		"The build, and the namespaces you may read and write connectors in", ""), h.getInfo)
+	huma.Register(api, operation(http.MethodGet, "listConnectors", ToolListConnectors, "/connectors",
+		"List the connectors of a namespace", "Header values are hidden."), h.list)
+	huma.Register(api, writeOperation(api, http.MethodPost, "createConnector", ToolCreateConnector, "/connectors", http.StatusCreated,
+		"Create a connector", "A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. "+
+			"An explicit `false` stays, and muster then waits for a restart (`POST /api/v1/connectors/{name}/restart`)."), h.create)
+	huma.Register(api, operation(http.MethodGet, "getConnector", ToolGetConnector, "/connectors/{name}",
+		"Get one connector", "Header values are hidden."), h.get)
+	huma.Register(api, writeOperation(api, http.MethodPut, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
+		"Replace a connector's spec", "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value."), h.update)
+	huma.Register(api, operation(http.MethodDelete, "deleteConnector", ToolDeleteConnector, "/connectors/{name}",
+		"Delete a connector; a Secret it names stays", ""), h.deleteConnector)
+	huma.Register(api, operation(http.MethodPost, "suspendConnector", ToolSuspendConnector, "/connectors/{name}/suspend",
+		"Suspend a connector (spec.suspended), or resume it", ""), h.suspend)
+	huma.Register(api, operation(http.MethodPost, "restartConnector", ToolRestartConnector, "/connectors/{name}/restart",
+		"Ask muster to reconnect a connector (spec.restartRequestedAt)", ""), h.restart)
+	return api
 }
 
-func (r writeRequest) write(name string) service.Write {
-	return service.Write{Namespace: r.Namespace, Name: name, Mode: r.Mode, DryRun: r.DryRun}
-}
-
-// credentialWrite is the write of create and update, with the credential
-// operation it may open bound to the person, the OAuth client, the route and
-// the body.
-func (r writeRequest) credentialWrite(ctx context.Context, name, route string, body []byte) (context.Context, service.Write, error) {
-	w := r.write(name)
-	if len(r.RequestID) > 128 {
-		return ctx, w, fmt.Errorf("%w: requestId must be at most 128 characters", apperr.ErrInvalid)
+// schemaName names the document's schemas after their Go types; a commit's
+// types are named apart from the write's Result.
+func schemaName(t reflect.Type, hint string) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
 	}
+	switch t {
+	case reflect.TypeFor[gitops.Result]():
+		return "Commit"
+	case reflect.TypeFor[gitops.File]():
+		return "CommitFile"
+	}
+	return huma.DefaultSchemaNamer(t, hint)
+}
+
+// operation is the REST operation of tool, with x-mcp-tool naming the tool.
+func operation(method, id, tool, path, summary, description string) huma.Operation {
+	return huma.Operation{
+		OperationID: id, Method: method, Path: Prefix + path, Summary: summary, Description: description,
+		MaxBodyBytes: maxBodyBytes,
+		Extensions:   map[string]any{"x-mcp-tool": tool},
+	}
+}
+
+// writeOperation is the operation of a write that may wait for a new key:
+// status once applied, 200 for a dry run or a commit, 202 while the key's
+// value is pending.
+func writeOperation(api huma.API, method, id, tool, path string, status int, summary, description string) huma.Operation {
+	op := operation(method, id, tool, path, summary, description)
+	op.DefaultStatus = status
+	result := &huma.MediaType{Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[service.Result](), true, "")}
+	op.Responses = map[string]*huma.Response{
+		"202": {Description: "Nothing was written: a person enters the new key's value on credential-api's page, `credential.elicitation.url`, signed in as themselves. " +
+			"The same request, repeated once the value is saved, writes the connector.", Content: map[string]*huma.MediaType{"application/json": result}},
+	}
+	if status != http.StatusOK {
+		op.Responses["200"] = &huma.Response{Description: "A dry run, or mode commit", Content: map[string]*huma.MediaType{"application/json": result}}
+	}
+	// huma adds the error response to an operation of one response only.
+	op.Responses["default"] = &huma.Response{Description: "Error", Content: map[string]*huma.MediaType{
+		"application/problem+json": {Schema: api.OpenAPI().Components.Schemas.Schema(reflect.TypeFor[problem](), true, "")},
+	}}
+	return op
+}
+
+// The inputs.
+
+// NamespaceParam is the namespace query parameter. The inputs' parts are
+// exported: huma reads the members of an exported embedded struct only.
+type NamespaceParam struct {
+	Namespace string `query:"namespace" doc:"The connector's namespace; default muster's"`
+}
+
+// NameParams name a connector.
+type NameParams struct {
+	Name string `path:"name" doc:"The connector's name (the MCPServer)"`
+	NamespaceParam
+}
+
+type deleteInput struct {
+	NameParams
+	DryRun bool   `query:"dryRun" doc:"Write nothing; the API server checks the delete as you, and mode commit shows the pull request it would open"`
+	Mode   string `query:"mode" doc:"apply (the default) or commit"`
+}
+
+// WriteFields are the members of every write's body.
+type WriteFields struct {
+	Namespace string `json:"namespace,omitempty" doc:"The connector's namespace; default muster's"`
+	DryRun    bool   `json:"dryRun,omitempty" doc:"Write nothing; the API server checks the write as you, and mode commit shows the pull request it would open"`
+	Mode      string `json:"mode,omitempty" doc:"apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from"`
+}
+
+func (f WriteFields) write(name string) service.Write {
+	return service.Write{Namespace: f.Namespace, Name: name, Mode: f.Mode, DryRun: f.DryRun}
+}
+
+// specObject is the spec member of a create or an update: a JSON object the
+// API server validates.
+type specObject map[string]any
+
+// Schema is the spec's schema: any object.
+func (specObject) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeObject, AdditionalProperties: true, Description: specDoc}
+}
+
+// specDoc is the spec member's description.
+const specDoc = "A muster MCPServer spec (muster's API types; the API server's CRD and admission policies validate it). " +
+	"Connector kinds: no authentication; per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from a Secret: an API-key header (`headersFrom`), " +
+	"an OAuth client (`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange (`auth.tokenExchange.clientCredentialsSecretRef`). " +
+	"A reference with a Secret name uses that Secret; muster's admission decides which you may name. " +
+	"A `headersFrom` entry or an authorization server `clientCredentialsSecretRef` without a name asks for a new key, one per request: " +
+	"a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, " +
+	"`tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, " +
+	"and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. " +
+	"A credential in a plain `headers` value is refused. `approval` and `restartRequestedAt` are refused here."
+
+type createBody struct {
+	Name string     `json:"name" doc:"The connector's name (the MCPServer)"`
+	Spec specObject `json:"spec"`
+	WriteFields
+	RequestID string `json:"requestId,omitempty" maxLength:"128" doc:"Any new value starts a new key entry after one was cancelled or ended uncertain"`
+}
+
+type updateBody struct {
+	Spec specObject `json:"spec"`
+	WriteFields
+	RequestID string `json:"requestId,omitempty" maxLength:"128" doc:"Any new value starts a new key entry after one was cancelled or ended uncertain"`
+}
+
+type suspendBody struct {
+	WriteFields
+	Suspended *bool `json:"suspended,omitempty" doc:"true (the default) suspends, false resumes"`
+}
+
+type createInput struct {
+	Body createBody
+	// RawBody is the body as sent: the credential operation a create opens is
+	// bound to it.
+	RawBody []byte
+}
+
+type updateInput struct {
+	Name string `path:"name" doc:"The connector's name (the MCPServer)"`
+	Body updateBody
+	// RawBody is the body as sent: the credential operation an update opens
+	// is bound to it.
+	RawBody []byte
+}
+
+// suspendInput and restartInput take an empty body as an empty request.
+type suspendInput struct {
+	Name string       `path:"name" doc:"The connector's name (the MCPServer)"`
+	Body *suspendBody `required:"false"`
+}
+
+type restartInput struct {
+	Name string       `path:"name" doc:"The connector's name (the MCPServer)"`
+	Body *WriteFields `required:"false"`
+}
+
+// The outputs.
+
+type infoOutput struct {
+	Body Info
+}
+
+type connectorsOutput struct {
+	Body struct {
+		Connectors []connector.Connector `json:"connectors" doc:"The connectors, header values hidden"`
+	}
+}
+
+type connectorOutput struct {
+	Body *connector.Connector
+}
+
+// resultOutput is a write's answer: 202 while a new key's value is pending,
+// 200 for a dry run or a commit, else the operation's own status.
+type resultOutput struct {
+	Status int
+	Body   *service.Result
+}
+
+func respond(res *service.Result, applied int) *resultOutput {
+	switch {
+	case res.Pending:
+		return &resultOutput{Status: http.StatusAccepted, Body: res}
+	case res.DryRun || res.Mode == service.ModeCommit:
+		return &resultOutput{Status: http.StatusOK, Body: res}
+	default:
+		return &resultOutput{Status: applied, Body: res}
+	}
+}
+
+func (h *REST) getInfo(ctx context.Context, _ *struct{}) (*infoOutput, error) {
+	namespaces, err := h.svc.Namespaces(ctx)
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return &infoOutput{Body: Info{
+		Version: h.build.Version, Commit: h.build.Commit, Built: h.build.Date, Tools: ToolNames(),
+		DefaultNamespace: h.svc.DefaultNamespace(), Namespaces: namespaces, CommitMode: h.svc.CommitEnabled(),
+	}}, nil
+}
+
+func (h *REST) list(ctx context.Context, in *NamespaceParam) (*connectorsOutput, error) {
+	connectors, err := h.svc.List(ctx, in.Namespace)
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	out := &connectorsOutput{}
+	out.Body.Connectors = connectors
+	return out, nil
+}
+
+func (h *REST) get(ctx context.Context, in *NameParams) (*connectorOutput, error) {
+	c, err := h.svc.Get(ctx, in.Namespace, in.Name)
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return &connectorOutput{Body: c}, nil
+}
+
+func (h *REST) create(ctx context.Context, in *createInput) (*resultOutput, error) {
+	ctx = withRequest(ctx, ToolCreateConnector, in.RawBody)
+	res, err := h.svc.Create(ctx, in.Body.write(in.Body.Name), connector.Spec(in.Body.Spec))
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return respond(res, http.StatusCreated), nil
+}
+
+func (h *REST) update(ctx context.Context, in *updateInput) (*resultOutput, error) {
+	ctx = withRequest(ctx, ToolUpdateConnector+"/"+in.Name, in.RawBody)
+	res, err := h.svc.Update(ctx, in.Body.write(in.Name), connector.Spec(in.Body.Spec))
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return respond(res, http.StatusOK), nil
+}
+
+func (h *REST) deleteConnector(ctx context.Context, in *deleteInput) (*resultOutput, error) {
+	res, err := h.svc.Delete(ctx, service.Write{Namespace: in.Namespace, Name: in.Name, Mode: in.Mode, DryRun: in.DryRun})
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return respond(res, http.StatusOK), nil
+}
+
+func (h *REST) suspend(ctx context.Context, in *suspendInput) (*resultOutput, error) {
+	body := in.Body
+	if body == nil {
+		body = &suspendBody{}
+	}
+	suspended := body.Suspended == nil || *body.Suspended
+	res, err := h.svc.Suspend(ctx, body.write(in.Name), suspended)
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return respond(res, http.StatusOK), nil
+}
+
+func (h *REST) restart(ctx context.Context, in *restartInput) (*resultOutput, error) {
+	body := in.Body
+	if body == nil {
+		body = &WriteFields{}
+	}
+	res, err := h.svc.Restart(ctx, body.write(in.Name))
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return respond(res, http.StatusOK), nil
+}
+
+// withRequest binds the credential operation a create or an update may open
+// to the person, the OAuth client, the route and the body as sent.
+func withRequest(ctx context.Context, route string, body []byte) context.Context {
 	clientID := ""
 	if user, ok := handler.UserInfoFromContext(ctx); ok && user != nil {
 		clientID = user.ClientID
 	}
-	return service.ContextWithRequest(ctx, route, string(body), clientID), w, nil
-}
-
-func (r writeRequest) spec() (connector.Spec, error) {
-	if len(bytes.TrimSpace(r.Spec)) == 0 || bytes.Equal(bytes.TrimSpace(r.Spec), []byte("null")) {
-		return nil, fmt.Errorf("%w: spec is required", apperr.ErrInvalid)
-	}
-	return connector.DecodeSpec(r.Spec)
-}
-
-type errorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	// Apps are the provider Apps (muster's names) the person must grant,
-	// with code grant_required.
-	Apps []string `json:"apps,omitempty"`
+	return service.ContextWithRequest(ctx, route, string(body), clientID)
 }
 
 func (h *REST) getOpenAPI(w http.ResponseWriter, _ *http.Request) {
@@ -112,166 +350,24 @@ func (h *REST) getOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	_, _ = w.Write(spec.OpenAPI)
 }
 
-func (h *REST) getInfo(w http.ResponseWriter, r *http.Request) {
-	namespaces, err := h.svc.Namespaces(r.Context())
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, Info{
-		Version: h.build.Version, Commit: h.build.Commit, Built: h.build.Date, Tools: ToolNames(),
-		DefaultNamespace: h.svc.DefaultNamespace(), Namespaces: namespaces, CommitMode: h.svc.CommitEnabled(),
-	})
-}
-
-func (h *REST) list(w http.ResponseWriter, r *http.Request) {
-	connectors, err := h.svc.List(r.Context(), r.URL.Query().Get(argNamespace))
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"connectors": connectors})
-}
-
-func (h *REST) get(w http.ResponseWriter, r *http.Request) {
-	c, err := h.svc.Get(r.Context(), r.URL.Query().Get(argNamespace), r.PathValue(argName))
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, c)
-}
-
-func (h *REST) create(w http.ResponseWriter, r *http.Request) {
-	req, body, ok := h.decodeBody(w, r)
-	if !ok {
-		return
-	}
-	s, err := req.spec()
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	ctx, write, err := req.credentialWrite(r.Context(), req.Name, ToolCreateConnector, body)
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	res, err := h.svc.Create(ctx, write, s)
-	h.writeResult(w, res, err, http.StatusCreated)
-}
-
-func (h *REST) update(w http.ResponseWriter, r *http.Request) {
-	req, body, ok := h.decodeBody(w, r)
-	if !ok {
-		return
-	}
-	s, err := req.spec()
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	name := r.PathValue(argName)
-	ctx, write, err := req.credentialWrite(r.Context(), name, ToolUpdateConnector+"/"+name, body)
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	res, err := h.svc.Update(ctx, write, s)
-	h.writeResult(w, res, err, http.StatusOK)
-}
-
-func (h *REST) deleteConnector(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	dryRun := false
-	if raw := query.Get(argDryRun); raw != "" {
-		var err error
-		if dryRun, err = strconv.ParseBool(raw); err != nil {
-			h.writeError(w, fmt.Errorf("%w: dryRun %q: true or false", apperr.ErrInvalid, raw))
-			return
-		}
-	}
-	res, err := h.svc.Delete(r.Context(), service.Write{Namespace: query.Get(argNamespace), Name: r.PathValue(argName), Mode: query.Get(argMode), DryRun: dryRun})
-	h.writeResult(w, res, err, http.StatusOK)
-}
-
-func (h *REST) suspend(w http.ResponseWriter, r *http.Request) {
-	req, ok := h.decode(w, r)
-	if !ok {
-		return
-	}
-	suspended := req.Suspended == nil || *req.Suspended
-	res, err := h.svc.Suspend(r.Context(), req.write(r.PathValue(argName)), suspended)
-	h.writeResult(w, res, err, http.StatusOK)
-}
-
-func (h *REST) restart(w http.ResponseWriter, r *http.Request) {
-	req, ok := h.decode(w, r)
-	if !ok {
-		return
-	}
-	res, err := h.svc.Restart(r.Context(), req.write(r.PathValue(argName)))
-	h.writeResult(w, res, err, http.StatusOK)
-}
-
-// decode reads a write's JSON body; an empty body is an empty request. A
-// requestId is create's and update's only.
-func (h *REST) decode(w http.ResponseWriter, r *http.Request) (writeRequest, bool) {
-	req, _, ok := h.decodeBody(w, r)
-	if ok && req.RequestID != "" {
-		h.writeError(w, fmt.Errorf("%w: only create and update take a requestId", apperr.ErrInvalid))
-		return req, false
-	}
-	return req, ok
-}
-
-// decodeBody reads a write's JSON body, and answers it as read.
-func (h *REST) decodeBody(w http.ResponseWriter, r *http.Request) (writeRequest, []byte, bool) {
-	var req writeRequest
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if err != nil {
-		h.writeError(w, fmt.Errorf("%w: read body: %w", apperr.ErrInvalid, err))
-		return req, nil, false
-	}
-	if len(bytes.TrimSpace(body)) == 0 {
-		return req, body, true
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		h.writeError(w, fmt.Errorf("%w: invalid JSON: %v", apperr.ErrInvalid, err))
-		return req, nil, false
-	}
-	return req, body, true
-}
-
-func (h *REST) writeResult(w http.ResponseWriter, res *service.Result, err error, status int) {
-	if err != nil {
-		h.writeError(w, err)
-		return
-	}
-	switch {
-	case res.Pending:
-		status = http.StatusAccepted
-	case res.DryRun || res.Mode == service.ModeCommit:
-		status = http.StatusOK
-	}
-	writeJSON(w, status, res)
-}
-
-func (h *REST) writeError(w http.ResponseWriter, err error) {
-	status, code := statusFor(err)
-	detail := errorBody{Code: code, Message: publicMessage(err, status, code)}
-	if grant, ok := errors.AsType[*gitops.ErrGrantRequired](err); ok {
-		detail.Apps = []string{grant.App}
-	}
-	httpx.WriteProblem(w, httpx.Problem{Status: status, Detail: detail.Message, Extensions: map[string]any{"error": detail}})
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(v)
-}
+// apiDescription is the document's info.description.
+const apiDescription = "Connector management for the Giant Swarm Agent Platform. A connector is a muster `MCPServer`; " +
+	"connector-manager creates, changes, suspends, restarts and deletes it as the person who calls, with the person's own ID token at the Kubernetes API, " +
+	"so the person's RBAC and the cluster's admission policies decide. connector-manager's own identity reads namespaces and Flux objects only; " +
+	"it never reads, creates or deletes a Secret.\n\n" +
+	"Every route takes an optional `namespace`; without it the call acts in muster's own namespace. A namespace muster does not serve " +
+	"(its `mcpServerNamespaceSelector`), or one that does not exist, answers `422 namespace_not_served`. Your permission is checked first: " +
+	"without it every call answers the same `403 forbidden`, whether or not the namespace or the connector exists.\n\n" +
+	"Every write takes `dryRun` and `mode`:\n" +
+	"- `apply` (default) writes live, as you. A connector managed in git (a Flux Kustomization that applies to this cluster, with no `spec.kubeConfig`, " +
+	"and whose inventory lists it) answers `409 gitops_owned`, pointing at mode commit. Labels of a Kustomization that has recorded no inventory yet " +
+	"also answer `409 gitops_owned`: call again once Flux applied it. A connector that Flux applies from a source that gives no commit target " +
+	"(one that is not git, or a GitRepository that follows no branch) answers `409 gitops_owned`, naming the cause.\n" +
+	"- `commit` runs the same check as you (a server-side dry run), then opens a pull request as you in the repository Flux applies the connector, " +
+	"or its namespace, from. The target comes from Flux only.\n\n" +
+	"A refusal or a failure is an RFC 9457 problem whose `error` member carries a stable code: `invalid_request` (400; 422 for a body member " +
+	"the route does not take), `auth_required` (401), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409), " +
+	"`repository_unavailable` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), " +
+	"`timeout` (504), `internal_error` (500).\n\n" +
+	"The same operations are MCP tools on a listener of their own (through muster, `x_<server>_<tool>`; tool names in `x-mcp-tool`). " +
+	"The answers are the same JSON."

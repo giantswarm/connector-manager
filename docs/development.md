@@ -3,8 +3,12 @@
 ## Layout
 
 connector-manager starts from [model-manager](https://github.com/giantswarm/model-manager)'s
-layout, without its backends, cache agent, jobs and registry. It moves onto the managers' shared
-library before the connector cutover (giantswarm/giantswarm#39412).
+layout, without its backends, cache agent, jobs and registry. It is on the managers' shared
+libraries (giantswarm/giantswarm#39412): mcp-oauth (`oauthconfig`, the caller's
+`providers.UserInfo`, the requestState key), mcp-toolkit (`httpx`, `health`, `telemetry`, the `k8s`
+user clients and access reviews, `openapi` for the REST API, `urlelicitation` for the credential
+page), gitops-commit (the pull request, and the repository check of commit mode) and, in its chart,
+helm-mcp-lib's `oauth` layout.
 
 | Package | Holds |
 |---|---|
@@ -15,7 +19,7 @@ library before the connector cutover (giantswarm/giantswarm#39412).
 | `internal/gitops` | whether Flux applies a connector from git, and commit mode's pull request |
 | `internal/kube` | the manager's own Kubernetes clients and the caller's |
 | `internal/server` | the two listeners (REST and MCP), mcp-oauth, the GitHub token exchange at muster's broker |
-| `api/openapi.yaml` | the REST contract, served at `/api/v1/openapi.yaml` |
+| `api/openapi.yaml` | the REST contract, served at `/api/v1/openapi.yaml`, generated from the REST operations' Go types (huma, through mcp-toolkit's `openapi`) |
 
 ## Tests
 
@@ -26,7 +30,11 @@ library before the connector cutover (giantswarm/giantswarm#39412).
   rendered with `helm template` for the organization namespaces), a fake of credential-api's manager
   API, and RBAC for an outsider, a viewer, an editor, organization admins and editors and
   connector-manager's own identity. Update the fixtures when muster changes them.
-- `make tools-doc` regenerates [tools.md](tools.md).
+- `make tools-doc` regenerates [tools.md](tools.md), and `make openapi` regenerates
+  `api/openapi.yaml`; a test fails while either is out of date.
+- `make helm-test` runs the chart's unit tests (`helm/connector-manager/tests`). The chart takes
+  mcp-oauth's `OAUTH_*` environment from helm-mcp-lib; `helm dependency build
+  helm/connector-manager` fetches it for a local `helm template`.
 
 ## Running locally
 
@@ -37,4 +45,7 @@ development setup may do:
 go run . serve --namespace agent-platform --kube-context <context>
 ```
 
-The REST API listens on `:8080`, the MCP endpoint on `:8081/mcp`.
+The REST API listens on `:8080`, the MCP endpoint on `:8081/mcp`. With `--credential-api-url` the
+server also needs its own key in `OAUTH_ENCRYPTION_KEY` (or `OAUTH_ENCRYPTION_KEY_FILE`; 32 bytes,
+`openssl rand -hex 32`), from which mcp-oauth derives the key that seals the credential page's
+`requestState`: without it the server refuses to start.

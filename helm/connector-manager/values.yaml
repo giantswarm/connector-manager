@@ -42,26 +42,47 @@ namespaces:
   # Keep it equal to muster's, or the two disagree on what is served.
   selector: null  # @schema type: [object, null]; additionalProperties: true
 
-oauth:
-  # -- Require the person's ID token on both listeners and act as the person at
-  # the Kubernetes API. Off, calls act with the ServiceAccount, which may write
-  # no connector: for a local development setup only.
+# -- mcp-oauth's settings in helm-mcp-lib's layout
+# (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`,
+# `oauth.encryptionKey`; see helm-mcp-lib's `oauth` schema), rendered into
+# the `OAUTH_*` environment by the library. connector-manager is a resource
+# server only: it requires the person's ID token on both listeners, validates
+# it against the OpenID Provider's keys and presents it at the Kubernetes API.
+# Off, calls act with the ServiceAccount, which may write no connector: for a
+# local development setup only. The schema is the library's `oauth` schema at
+# the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal.
+oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.6.0/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
   enabled: true
-  # -- Public base URL of this server (`OAUTH_ISSUER`); empty derives
-  # `https://<fullname>.<global.domain>`.
-  issuer: ""
-  idp:
-    # -- Issuer of the OpenID Provider people sign in with (Dex); empty is
-    # `global.identity.issuerUrl`.
-    issuer: ""
-    # -- Audiences of the ID tokens accepted besides
-    # `muster.mcpServer.auth.requiredAudiences`; empty is
-    # `global.identity.clientId`, the portal's client.
-    audiences: []  # @schema item: string
-    caSecret:
-      # -- Secret with the CA bundle of a provider with a private certificate.
+  authorizationServer:
+    # connector-manager runs no authorization server of its own. The public
+    # base URL of this server (`OAUTH_ISSUER`) is
+    # `oauth.authorizationServer.issuer`, else
+    # `https://<fullname>.<global.domain>`. The trusted issuer is derived from
+    # `oauth.authorizationServer.openIDProvider` (its issuer, else
+    # `global.identity.issuerUrl`; its client ID, else
+    # `global.identity.clientId`; its CA, else `global.identity.ca`) with the
+    # audiences of that client and of `global.identity.kubernetes.audiences`,
+    # unless `oauth.resourceServer.trustedIssuers` lists issuers itself.
+    enabled: false
+  resourceServer:
+    # The authorization servers the protected-resource metadata advertises:
+    # the OpenID Provider's issuer. Required with oauth.enabled.
+    authorizationServers: []
+    # The bearer is the person's ID token, not an access token for this
+    # resource.
+    requireResourceAccessTokens: false
+  encryptionKey:
+    secretKeyRef:
+      # Secret with this server's own 32-byte key (`OAUTH_ENCRYPTION_KEY`),
+      # from which mcp-oauth derives the key that seals the requestState of
+      # the credential page's URL elicitation. Required with
+      # `credentials.apiURL`.
       name: ""
-      key: ca.crt
+      key: encryption-key
+
+# -- The key Helm adds for the helm-mcp-lib dependency; the library reads the
+# chart's own values, not this.
+helm-mcp-lib: {}  # @schema additionalProperties: true
 
 github:
   # -- GitHub REST API base URL for commit mode.
@@ -83,10 +104,10 @@ credentials:
   # -- Base URL of credential-api's manager API, normally its in-cluster
   # Service: where a person enters a connector's key (an API key, or an OAuth
   # client's ID and secret) on credential-api's own page. Empty: a connector
-  # names an existing Secret only. Needs `oauth.enabled`, and
-  # connector-manager's ServiceAccount bound to credential-api's
-  # `credential-api:manager` ClusterRole by a RoleBinding in each namespace
-  # it writes connectors' keys in.
+  # names an existing Secret only. Needs `oauth.enabled` with
+  # `oauth.encryptionKey`, and connector-manager's ServiceAccount bound to
+  # credential-api's `credential-api:manager` ClusterRole by a RoleBinding in
+  # each namespace it writes connectors' keys in.
   apiURL: ""
   # -- Audience of the projected ServiceAccount token connector-manager sends
   # to credential-api: credential-api's `audience`.
@@ -120,7 +141,9 @@ muster:
       # presents at the Kubernetes API.
       forwardToken: true
       # -- Audiences muster requests at login for the Kubernetes API server;
-      # empty is `global.identity.kubernetes.audiences`.
+      # empty is `global.identity.kubernetes.audiences`. The trusted issuer
+      # must accept each: an audience the derived one does not accept fails
+      # the render until `oauth.resourceServer.trustedIssuers` lists it.
       requiredAudiences: []  # @schema item: string
     # -- The registration's tool approval (`spec.approval`). Every tool is
     # listed: reads Allow, writes Ask, since a write can point muster's
@@ -180,6 +203,8 @@ httpRoute:
   parentRefs: []  # @schema item: object ; itemProperties: {name: {type: string}, namespace: {type: string}, sectionName: {type: string}, kind: {type: string}, group: {type: string}, port: {type: integer}}
   hostnames: []  # @schema item: string
 
+# -- The pod's securityContext over helm-mcp-lib's defaults, whose fsGroup
+# lets the server read the 0440 files of the `oauth` volume.
 podSecurityContext:
   runAsNonRoot: true
   seccompProfile:
