@@ -46,6 +46,8 @@ func statusFor(err error) (int, string) {
 		return http.StatusConflict, "gitops_owned"
 	case errors.Is(err, apperr.ErrConflict):
 		return http.StatusConflict, "conflict"
+	case errors.Is(err, apperr.ErrPreconditionFailed):
+		return http.StatusPreconditionFailed, "precondition_failed"
 	case errors.Is(err, gitops.ErrRepositoryUnavailable):
 		return http.StatusPreconditionFailed, "repository_unavailable"
 	case errors.Is(err, apperr.ErrUnsupported):
@@ -70,7 +72,7 @@ func publicMessage(err error, status int, code string) string {
 	message := err.Error()
 	// The class's own text opens the message ("forbidden: you may not ..."),
 	// and the code says it already.
-	for _, class := range []error{apperr.ErrInvalid, apperr.ErrNotFound, apperr.ErrForbidden, apperr.ErrConflict, apperr.ErrGitOpsOwned,
+	for _, class := range []error{apperr.ErrInvalid, apperr.ErrNotFound, apperr.ErrForbidden, apperr.ErrConflict, apperr.ErrPreconditionFailed, apperr.ErrGitOpsOwned,
 		apperr.ErrNotServed, apperr.ErrUnsupported, apperr.ErrAuthRequired, gitops.ErrRepositoryUnavailable} {
 		if errors.Is(err, class) {
 			message = strings.TrimPrefix(message, class.Error()+": ")

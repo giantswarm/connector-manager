@@ -156,6 +156,7 @@ muster:
         get_connector: Allow
         create_connector: Ask
         update_connector: Ask
+        set_connector_approval: Ask
         delete_connector: Ask
         suspend_connector: Ask
         restart_connector: Ask

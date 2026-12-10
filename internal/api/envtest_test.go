@@ -125,11 +125,14 @@ func TestEnvtestConnectors(t *testing.T) {
 	h := newHarness(t)
 
 	t.Run("an outsider gets the same refusal for an existing connector, a missing one and a missing namespace", func(t *testing.T) {
-		for _, tool := range []string{ToolGetConnector, ToolUpdateConnector, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector} {
+		for _, tool := range []string{ToolGetConnector, ToolUpdateConnector, ToolSetConnectorApproval, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector} {
 			args := func(ns, name string) map[string]any {
 				a := map[string]any{"namespace": ns, "name": name}
-				if tool == ToolUpdateConnector {
+				switch tool {
+				case ToolUpdateConnector:
 					a["spec"] = map[string]any{"type": "streamable-http", "url": "https://mcp.example.com/mcp"}
+				case ToolSetConnectorApproval:
+					a["preset"] = "allow-all"
 				}
 				return a
 			}
@@ -142,7 +145,7 @@ func TestEnvtestConnectors(t *testing.T) {
 			gone, _ := h.tool("outsider", tool, args("no-such-namespace", "existing"))
 			assert.Equal(t, strings.ReplaceAll(existing, platformNS, "no-such-namespace"), gone, "%s: a missing namespace answers as an existing one", tool)
 		}
-		created, isErr := h.tool("outsider", ToolCreateConnector, map[string]any{"name": "sneaky", "spec": plainSpec()})
+		created, isErr := h.tool("outsider", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "sneaky", "spec": plainSpec()})
 		require.True(t, isErr)
 		assert.True(t, strings.HasPrefix(created, "forbidden: "), created)
 		h.assertAbsent(platformNS, "sneaky")
@@ -159,7 +162,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		require.False(t, isErr, text)
 		assert.Contains(t, text, `"name": "existing"`)
 		assert.NotContains(t, text, "ops-tools")
-		text, isErr = h.tool("viewer", ToolCreateConnector, map[string]any{"name": "viewer-made", "spec": plainSpec()})
+		text, isErr = h.tool("viewer", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "viewer-made", "spec": plainSpec()})
 		require.True(t, isErr)
 		assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
 		h.assertAbsent(platformNS, "viewer-made")
@@ -184,11 +187,11 @@ func TestEnvtestConnectors(t *testing.T) {
 	})
 
 	t.Run("an editor creates, dry-runs, updates, suspends, resumes, restarts and deletes in apply mode", func(t *testing.T) {
-		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "docs", "spec": plainSpec(), "dryRun": true})
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "docs", "spec": plainSpec(), "dryRun": true})
 		require.False(t, isErr, text)
 		h.assertAbsent(platformNS, "docs")
 
-		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "docs", "spec": plainSpec()})
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "docs", "spec": plainSpec()})
 		require.False(t, isErr, text)
 		obj := h.get(platformNS, "docs")
 		assert.Equal(t, "https://docs.example.com/mcp", obj.Object["spec"].(map[string]any)["url"])
@@ -231,7 +234,7 @@ func TestEnvtestConnectors(t *testing.T) {
 	})
 
 	t.Run("the same calls work through REST", func(t *testing.T) {
-		status, body := h.call("editor", http.MethodPost, "/api/v1/connectors", map[string]any{"name": "rest-made", "spec": plainSpec()})
+		status, body := h.call("editor", http.MethodPost, "/api/v1/connectors", map[string]any{"preset": "ask-all", "name": "rest-made", "spec": plainSpec()})
 		require.Equal(t, http.StatusCreated, status, string(body))
 		status, body = h.call("editor", http.MethodGet, "/api/v1/connectors/rest-made", nil)
 		require.Equal(t, http.StatusOK, status, string(body))
@@ -250,7 +253,7 @@ func TestEnvtestConnectors(t *testing.T) {
 	t.Run("existing Secret references: one the person may get is admitted, another refused in both modes, and a delete leaves the Secret", func(t *testing.T) {
 		withKey := plainSpec()
 		withKey["headersFrom"] = []any{map[string]any{"name": "Authorization", "valueFrom": map[string]any{"type": "Secret", "name": "kagi-key", "key": "token"}}}
-		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "kagi", "spec": withKey})
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "kagi", "spec": withKey})
 		require.False(t, isErr, text)
 
 		withOther := plainSpec()
@@ -258,7 +261,7 @@ func TestEnvtestConnectors(t *testing.T) {
 			"issuer": "https://auth.example.com", "clientCredentialsSecretRef": map[string]any{"name": "other-secret"},
 		}}
 		for _, mode := range []string{service.ModeApply, service.ModeCommit} {
-			text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "other", "spec": withOther, "mode": mode})
+			text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "other", "spec": withOther, "mode": mode})
 			require.True(t, isErr, text)
 			assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
 			assert.Contains(t, text, "only when they may get it", "the admission policy's own answer")
@@ -275,7 +278,7 @@ func TestEnvtestConnectors(t *testing.T) {
 	t.Run("a credential in a plain header value is refused", func(t *testing.T) {
 		spec := plainSpec()
 		spec["headers"] = map[string]any{"X-Api-Key": "s3cr3t"}
-		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "leaky", "spec": spec})
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "leaky", "spec": spec})
 		require.True(t, isErr)
 		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
 		assert.NotContains(t, text, "s3cr3t")
@@ -284,7 +287,7 @@ func TestEnvtestConnectors(t *testing.T) {
 
 	t.Run("a namespace muster does not serve, or that is missing, is refused before anything is written", func(t *testing.T) {
 		for _, ns := range []string{unservedNS, "no-such-namespace"} {
-			text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"name": "stray", "namespace": ns, "spec": plainSpec()})
+			text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "stray", "namespace": ns, "spec": plainSpec()})
 			require.True(t, isErr)
 			assert.True(t, strings.HasPrefix(text, "namespace_not_served: "), text)
 		}
@@ -292,10 +295,10 @@ func TestEnvtestConnectors(t *testing.T) {
 	})
 
 	t.Run("with organizations on, an organization admin writes in the organization's namespace only", func(t *testing.T) {
-		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "team", "namespace": orgNS, "spec": plainSpec()})
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "team", "namespace": orgNS, "spec": plainSpec()})
 		require.False(t, isErr, text)
 		h.get(orgNS, "team")
-		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "team", "spec": plainSpec()})
+		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "team", "spec": plainSpec()})
 		require.True(t, isErr)
 		assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
 	})
@@ -419,7 +422,7 @@ func TestEnvtestConnectors(t *testing.T) {
 	})
 
 	t.Run("a new connector in mode commit goes where the namespace comes from, after the dry run as the person", func(t *testing.T) {
-		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "committed", "spec": plainSpec(), "mode": service.ModeCommit})
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "committed", "spec": plainSpec(), "mode": service.ModeCommit})
 		require.False(t, isErr, text)
 		h.assertAbsent(platformNS, "committed")
 		assert.Contains(t, h.prFile(gitopsRepo, "platform/connector-manager/agent-platform.committed.yaml"), "https://docs.example.com/mcp")
@@ -445,17 +448,17 @@ func TestEnvtestConnectors(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				name := "autostart-" + row.name
-				text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": name, "spec": row.spec, "dryRun": true})
+				text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": name, "spec": row.spec, "dryRun": true})
 				require.False(t, isErr, text)
 				assert.Equal(t, row.want, h.result(text).Connector.Spec["autoStart"], "the dry run's answer")
 
-				text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": name, "spec": row.spec, "mode": service.ModeCommit})
+				text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": name, "spec": row.spec, "mode": service.ModeCommit})
 				require.False(t, isErr, text)
 				var inPR unstructured.Unstructured
 				require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, "platform/connector-manager/agent-platform."+name+".yaml")), &inPR.Object))
 				assert.Equal(t, row.want, inPR.Object["spec"].(map[string]any)["autoStart"], "the file in git")
 
-				text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": name, "spec": row.spec})
+				text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": name, "spec": row.spec})
 				require.False(t, isErr, text)
 				assert.Equal(t, row.want, h.get(platformNS, name).Object["spec"].(map[string]any)["autoStart"], "the stored connector")
 			})
@@ -482,7 +485,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				name := "update-autostart-" + row.name
-				text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": name, "spec": row.created})
+				text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": name, "spec": row.created})
 				require.False(t, isErr, text)
 				sent := maps.Clone(row.sent)
 				sent["description"] = "updated"
@@ -553,7 +556,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		require.True(t, isErr, text)
 		assert.Equal(t, "invalid_request: "+applied+": Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", text)
 
-		text, isErr = h.tool("cluster-editor", ToolCreateConnector, map[string]any{"name": "new", "namespace": "org-oci", "spec": plainSpec(), "mode": service.ModeCommit})
+		text, isErr = h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "new", "namespace": "org-oci", "spec": plainSpec(), "mode": service.ModeCommit})
 		require.True(t, isErr, text)
 		assert.Equal(t, "invalid_request: Namespace org-oci is applied by the Flux Kustomization flux-system/oci from the OCIRepository flux-system/apps, which is not a git source: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", text)
 		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
@@ -618,7 +621,7 @@ func TestEnvtestConnectors(t *testing.T) {
 			{"org-remote", "invalid_request: namespace org-remote is not applied from git", "Kustomization flux-system/remote, named by the labels of Namespace org-remote, applies to another cluster (spec.kubeConfig)"},
 		} {
 			t.Run(row.namespace, func(t *testing.T) {
-				text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"name": "new", "namespace": row.namespace, "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": true})
+				text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "new", "namespace": row.namespace, "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": true})
 				require.True(t, isErr, text)
 				assert.True(t, strings.HasPrefix(text, row.prefix), text)
 				assert.Contains(t, text, row.reason)
@@ -631,7 +634,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		before := len(h.remote.PullRequests())
 		var answers []string
 		for _, dryRun := range []bool{true, false} {
-			text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "vault-secrets", "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": dryRun})
+			text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "vault-secrets", "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": dryRun})
 			require.True(t, isErr, text)
 			assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
 			assert.Contains(t, text, "platform/connector-manager/agent-platform.vault-secrets.yaml")
@@ -667,7 +670,7 @@ func TestEnvtestConnectors(t *testing.T) {
 	t.Run("fields muster's Go types lack stay through an update, and an unknown field is refused", func(t *testing.T) {
 		spec := plainSpec()
 		spec["requestMeta"] = map[string]any{"example.com/route": "west"}
-		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "routed", "spec": spec})
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "routed", "spec": spec})
 		require.False(t, isErr, text)
 		text, isErr = h.tool("editor", ToolGetConnector, map[string]any{"name": "routed"})
 		require.False(t, isErr, text)
@@ -679,7 +682,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.Equal(t, map[string]any{"example.com/route": "west"}, h.get(platformNS, "routed").Object["spec"].(map[string]any)["requestMeta"])
 
 		spec["urll"] = "typo"
-		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "typo", "spec": spec})
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "typo", "spec": spec})
 		require.True(t, isErr)
 		assert.True(t, strings.HasPrefix(text, "invalid_request: "), text)
 		h.assertAbsent(platformNS, "typo")
@@ -708,11 +711,167 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.NotContains(t, text, "ops-tools")
 	})
 
+	t.Run("create_connector needs approval settings: without them nothing is written; a preset writes its rule only and says so; approval is written as sent", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "unreviewed", "spec": plainSpec()})
+		require.True(t, isErr, text)
+		assert.Equal(t, "invalid_request: create_connector needs the connector's approval settings: pass preset (recommended, allow-all, ask-all) or approval {rule, tools}", text)
+		status, body := h.call("editor", http.MethodPost, "/api/v1/connectors", map[string]any{"name": "unreviewed", "spec": plainSpec()})
+		assert.Equal(t, http.StatusBadRequest, status, string(body))
+		inSpec := plainSpec()
+		inSpec["approval"] = map[string]any{"rule": "Allow"}
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "unreviewed", "spec": inSpec, "preset": "ask-all"})
+		require.True(t, isErr, text)
+		assert.Contains(t, text, "pass the approval settings as create_connector's preset or approval, not in the spec")
+		h.assertAbsent(platformNS, "unreviewed")
+
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "preset-made", "spec": plainSpec(), "preset": "recommended"})
+		require.False(t, isErr, text)
+		assert.Contains(t, h.result(text).Note, "only its rule Ask was written")
+		assert.Equal(t, map[string]any{"rule": "Ask"}, h.approval(platformNS, "preset-made"))
+
+		explicit := map[string]any{"rule": "Block", "tools": map[string]any{"search": "Allow"}}
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "explicit-made", "spec": plainSpec(), "approval": explicit})
+		require.False(t, isErr, text)
+		assert.Empty(t, h.result(text).Note)
+		assert.Equal(t, explicit, h.approval(platformNS, "explicit-made"))
+
+		text, isErr = h.tool("editor", ToolCreateConnector, map[string]any{"name": "reviewed-in-git", "spec": plainSpec(), "approval": explicit, "mode": service.ModeCommit})
+		require.False(t, isErr, text)
+		var inPR unstructured.Unstructured
+		require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, "platform/connector-manager/agent-platform.reviewed-in-git.yaml")), &inPR.Object))
+		assert.Equal(t, explicit, inPR.Object["spec"].(map[string]any)["approval"], "the file in git")
+	})
+
+	t.Run("set_connector_approval writes spec.approval as the caller: a preset expands from the tools sent, a dry run writes nothing, and RBAC refuses a caller without update", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "reviewed", "spec": plainSpec(), "preset": "ask-all"})
+		require.False(t, isErr, text)
+		catalogue := []any{
+			map[string]any{"name": "search", "description": "Search", "annotations": map[string]any{"readOnlyHint": true}},
+			map[string]any{"name": "publish", "annotations": map[string]any{"destructiveHint": true}},
+		}
+		expanded := map[string]any{"rule": "Ask", "tools": map[string]any{"search": "Allow", "publish": "Ask"}}
+
+		text, isErr = h.tool("editor", ToolSetConnectorApproval, map[string]any{"name": "reviewed", "preset": "recommended", "tools": catalogue, "dryRun": true})
+		require.False(t, isErr, text)
+		assert.Equal(t, expanded, h.result(text).Connector.Spec["approval"], "the dry run's answer")
+		assert.Empty(t, h.result(text).Connector.ETag, "a dry run's version is of no write")
+		assert.Equal(t, map[string]any{"rule": "Ask"}, h.approval(platformNS, "reviewed"), "nothing was written")
+
+		text, isErr = h.tool("editor", ToolSetConnectorApproval, map[string]any{"name": "reviewed", "preset": "recommended", "tools": catalogue})
+		require.False(t, isErr, text)
+		assert.Empty(t, h.result(text).Note)
+		assert.Equal(t, expanded, h.approval(platformNS, "reviewed"))
+
+		text, isErr = h.tool("editor", ToolSetConnectorApproval, map[string]any{"name": "reviewed", "preset": "allow-all"})
+		require.False(t, isErr, text)
+		assert.Contains(t, h.result(text).Note, "only its rule Allow was written")
+		assert.Equal(t, map[string]any{"rule": "Allow"}, h.approval(platformNS, "reviewed"))
+
+		for _, user := range []string{"viewer", "outsider"} {
+			text, isErr = h.tool(user, ToolSetConnectorApproval, map[string]any{"name": "reviewed", "approval": map[string]any{"rule": "Block"}})
+			require.True(t, isErr, text)
+			assert.True(t, strings.HasPrefix(text, "forbidden: you may not get and update connectors"), text)
+		}
+		assert.Equal(t, map[string]any{"rule": "Allow"}, h.approval(platformNS, "reviewed"), "nothing was written")
+
+		status, body := h.call("editor", http.MethodPut, "/api/v1/connectors/reviewed/approval", map[string]any{"approval": map[string]any{"rule": "Block"}})
+		require.Equal(t, http.StatusOK, status, string(body))
+		assert.Equal(t, map[string]any{"rule": "Block"}, h.approval(platformNS, "reviewed"))
+		status, body = h.call("editor", http.MethodPut, "/api/v1/connectors/reviewed/approval", map[string]any{"preset": "ask-all", "approval": map[string]any{"rule": "Ask"}})
+		assert.Equal(t, http.StatusBadRequest, status, string(body))
+		assert.Contains(t, string(body), "pass either preset or approval, not both")
+	})
+
+	t.Run("set_connector_approval in mode commit changes only spec.approval in the connector's file in git", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolSetConnectorApproval, map[string]any{"name": "drifted", "approval": map[string]any{"rule": "Ask"}, "mode": service.ModeCommit})
+		require.False(t, isErr, text)
+		res := h.result(text)
+		require.NotNil(t, res.Commit)
+		assert.Equal(t, "connector-manager/set-approval-agent-platform-drifted", res.Commit.Branch)
+		var inPR unstructured.Unstructured
+		require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, "platform/connector-manager/agent-platform.drifted.yaml")), &inPR.Object))
+		assert.Equal(t, map[string]string{"example.com/team": "docs"}, inPR.GetLabels(), "the labels git holds")
+		spec, _, _ := unstructured.NestedMap(inPR.Object, "spec")
+		assert.Equal(t, map[string]any{"type": "streamable-http", "url": "https://drifted-in-git.example.com/mcp", "approval": map[string]any{"rule": "Ask"}}, spec)
+		assert.Nil(t, h.approval(platformNS, "drifted"), "nothing changed live")
+	})
+
+	t.Run("an etag from get or list refuses an update or set_connector_approval of a connector that changed since; muster's status does not change it", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "versioned", "spec": plainSpec(), "preset": "ask-all"})
+		require.False(t, isErr, text)
+		read := h.connector("versioned")
+		require.NotEmpty(t, read.ETag)
+		text, isErr = h.tool("editor", ToolListConnectors, nil)
+		require.False(t, isErr, text)
+		var listed struct{ Connectors []connector.Connector }
+		require.NoError(t, json.Unmarshal([]byte(text), &listed))
+		for _, c := range listed.Connectors {
+			if c.Name == "versioned" {
+				assert.Equal(t, read.ETag, c.ETag, "list answers get's etag")
+			}
+		}
+
+		// muster's reconciler writes the status, which moves no etag.
+		obj := h.get(platformNS, "versioned")
+		obj.Object["status"] = map[string]any{"restartCount": int64(1)}
+		_, err := h.admin.Resource(connector.GVR).Namespace(platformNS).UpdateStatus(h.ctx, obj, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, read.ETag, h.connector("versioned").ETag)
+
+		first := plainSpec()
+		first["description"] = "first"
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "versioned", "spec": first, "ifMatch": read.ETag})
+		require.False(t, isErr, text)
+
+		second := plainSpec()
+		second["description"] = "second"
+		for tool, args := range map[string]map[string]any{
+			ToolUpdateConnector:      {"name": "versioned", "spec": second, "ifMatch": read.ETag},
+			ToolSetConnectorApproval: {"name": "versioned", "approval": map[string]any{"rule": "Block"}, "ifMatch": read.ETag},
+		} {
+			text, isErr = h.tool("editor", tool, args)
+			require.True(t, isErr, text)
+			assert.Equal(t, "precondition_failed: connector agent-platform/versioned has changed since you read it (ifMatch is not its etag now): read it again with get_connector and make your change on what it holds now", text, tool)
+		}
+		stored := h.get(platformNS, "versioned").Object["spec"].(map[string]any)
+		assert.Equal(t, "first", stored["description"], "nothing was written")
+		assert.Equal(t, map[string]any{"rule": "Ask"}, stored["approval"], "nothing was written")
+
+		status, body, header := h.request("editor", http.MethodGet, "/api/v1/connectors/versioned", nil, nil)
+		require.Equal(t, http.StatusOK, status, string(body))
+		current := h.connector("versioned").ETag
+		assert.NotEqual(t, read.ETag, current)
+		assert.Equal(t, `"`+current+`"`, header.Get("ETag"))
+		for ifMatch, want := range map[string]int{`"` + read.ETag + `"`: http.StatusPreconditionFailed, read.ETag: http.StatusBadRequest} {
+			status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {ifMatch}})
+			assert.Equal(t, want, status, string(body))
+		}
+		status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned/approval", map[string]any{"approval": map[string]any{"rule": "Block"}}, http.Header{"If-Match": {header.Get("ETag")}})
+		require.Equal(t, http.StatusOK, status, string(body))
+		assert.Equal(t, map[string]any{"rule": "Block"}, h.approval(platformNS, "versioned"))
+	})
+
+	t.Run("update_connector keeps approval settings it repeats and refuses others, pointing at set_connector_approval", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "kept", "spec": plainSpec(), "approval": map[string]any{"rule": "Ask"}})
+		require.False(t, isErr, text)
+		spec := h.connector("kept").Spec
+		spec["description"] = "repeated"
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "kept", "spec": spec})
+		require.False(t, isErr, text)
+		spec["approval"] = map[string]any{"rule": "Allow"}
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "kept", "spec": spec})
+		require.True(t, isErr, text)
+		assert.Equal(t, "invalid_request: spec.approval: change the approval settings with set_connector_approval; send it unchanged or leave it out", text)
+		stored := h.get(platformNS, "kept").Object["spec"].(map[string]any)
+		assert.Equal(t, "repeated", stored["description"])
+		assert.Equal(t, map[string]any{"rule": "Ask"}, stored["approval"])
+	})
+
 	t.Run("every write is logged with the person, the namespace, the connector and the mode, and no header value", func(t *testing.T) {
 		h.logs.Reset()
 		spec := plainSpec()
 		spec["headers"] = map[string]any{"X-Tenant": "tenant-value-9"}
-		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "logged", "spec": spec})
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "logged", "spec": spec})
 		require.False(t, isErr, text)
 		_, isErr = h.tool("outsider", ToolDeleteConnector, map[string]any{"name": "logged"})
 		require.True(t, isErr)
@@ -1171,6 +1330,14 @@ func (h *harness) tool(user, name string, args map[string]any) (string, bool) {
 // call sends a REST request as user.
 func (h *harness) call(user, method, path string, body any) (int, []byte) {
 	h.t.Helper()
+	status, answer, _ := h.request(user, method, path, body, nil)
+	return status, answer
+}
+
+// request sends a REST request with headers as user, and answers the
+// response's headers too.
+func (h *harness) request(user, method, path string, body any, header http.Header) (int, []byte, http.Header) {
+	h.t.Helper()
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -1178,9 +1345,27 @@ func (h *harness) call(user, method, path string, body any) (int, []byte) {
 		reader = bytes.NewReader(raw)
 	}
 	req := httptest.NewRequestWithContext(h.as(user), method, path, reader)
+	maps.Copy(req.Header, header)
 	rec := httptest.NewRecorder()
 	h.rest.ServeHTTP(rec, req)
-	return rec.Code, rec.Body.Bytes()
+	return rec.Code, rec.Body.Bytes(), rec.Header()
+}
+
+// connector is get_connector's answer for a connector of muster's
+// namespace, read by the editor.
+func (h *harness) connector(name string) connector.Connector {
+	h.t.Helper()
+	text, isErr := h.tool("editor", ToolGetConnector, map[string]any{"name": name})
+	require.False(h.t, isErr, text)
+	var c connector.Connector
+	require.NoError(h.t, json.Unmarshal([]byte(text), &c))
+	return c
+}
+
+// approval is a stored connector's spec.approval.
+func (h *harness) approval(ns, name string) any {
+	h.t.Helper()
+	return h.get(ns, name).Object["spec"].(map[string]any)["approval"]
 }
 
 func (h *harness) get(ns, name string) *unstructured.Unstructured {
@@ -1194,11 +1379,7 @@ func (h *harness) get(ns, name string) *unstructured.Unstructured {
 // namespace, read by the editor.
 func (h *harness) managedInGit(name string) string {
 	h.t.Helper()
-	text, isErr := h.tool("editor", ToolGetConnector, map[string]any{"name": name})
-	require.False(h.t, isErr, text)
-	var c connector.Connector
-	require.NoError(h.t, json.Unmarshal([]byte(text), &c))
-	return c.ManagedInGit
+	return h.connector(name).ManagedInGit
 }
 
 func (h *harness) assertAbsent(ns, name string) {

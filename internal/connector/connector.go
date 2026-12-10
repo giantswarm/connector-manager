@@ -9,6 +9,8 @@
 package connector
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -57,12 +59,24 @@ type Connector struct {
 	// ManagedInGit names the Flux Kustomization that applies the connector
 	// from git: a live edit is refused, mode commit changes it there.
 	ManagedInGit string `json:"managedInGit,omitempty"`
+	// ETag is an opaque version of the connector as it was read: an update
+	// or set_connector_approval that sends it back as ifMatch is refused when
+	// the connector has changed since. Callers read nothing into it.
+	ETag string `json:"etag,omitempty"`
+}
+
+// ETag is obj's opaque version: its uid and generation, which moves on a
+// change of the spec only, so muster's status updates do not change it, and
+// a connector deleted and created again under its name gets another.
+func ETag(obj *unstructured.Unstructured) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%d", obj.GetUID(), obj.GetGeneration()))
+	return base64.RawURLEncoding.EncodeToString(sum[:18])
 }
 
 // FromObject is the connector an MCPServer object holds, header values
 // hidden.
 func FromObject(obj *unstructured.Unstructured) *Connector {
-	c := &Connector{Name: obj.GetName(), Namespace: obj.GetNamespace(), Spec: Spec{}}
+	c := &Connector{Name: obj.GetName(), Namespace: obj.GetNamespace(), Spec: Spec{}, ETag: ETag(obj)}
 	if spec, _, _ := unstructured.NestedMap(obj.Object, "spec"); spec != nil {
 		c.Spec = spec
 	}
@@ -135,23 +149,24 @@ func Object(namespace, name string, spec Spec) *unstructured.Unstructured {
 	return obj
 }
 
-// The fields of the stored spec that create_connector and update_connector
-// do not write: approval is the approval tools' (set_connector_approval, to
-// come), suspended and restartRequestedAt are suspend_connector's and
-// restart_connector's.
+// The fields of the stored spec that update_connector does not write:
+// approval is set_connector_approval's, suspended and restartRequestedAt are
+// suspend_connector's and restart_connector's.
 var ownedElsewhere = map[string]string{
-	"approval":           "the approval settings are not written by create_connector or update_connector",
+	"approval":           "change the approval settings with set_connector_approval",
 	"suspended":          "suspend or resume the connector with suspend_connector",
 	"restartRequestedAt": "restart the connector with restart_connector",
 }
 
-// RefuseOwnedOnCreate refuses on a new connector the approval settings and a
-// restart request; it may be created suspended.
+// RefuseOwnedOnCreate refuses in a new connector's spec the approval
+// settings, which create_connector takes as its own argument, and a restart
+// request; it may be created suspended.
 func RefuseOwnedOnCreate(spec Spec) error {
-	for _, field := range []string{"approval", "restartRequestedAt"} {
-		if _, ok := spec[field]; ok {
-			return fmt.Errorf("%w: spec.%s: %s", apperr.ErrInvalid, field, ownedElsewhere[field])
-		}
+	if _, ok := spec["approval"]; ok {
+		return fmt.Errorf("%w: spec.approval: pass the approval settings as create_connector's preset or approval, not in the spec", apperr.ErrInvalid)
+	}
+	if _, ok := spec["restartRequestedAt"]; ok {
+		return fmt.Errorf("%w: spec.restartRequestedAt: %s", apperr.ErrInvalid, ownedElsewhere["restartRequestedAt"])
 	}
 	return nil
 }

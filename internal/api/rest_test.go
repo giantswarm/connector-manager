@@ -44,8 +44,8 @@ func TestRESTRefusals(t *testing.T) {
 		status             int
 		code               string
 	}{
-		"a create reaches the service":            {http.MethodPost, "/api/v1/connectors", `{"name":"docs","spec":{}}`, "application/json", http.StatusUnauthorized, "auth_required"},
-		"a create sent as a form is read as JSON": {http.MethodPost, "/api/v1/connectors", `{"name":"docs","spec":{}}`, "application/x-www-form-urlencoded", http.StatusUnauthorized, "auth_required"},
+		"a create reaches the service":            {http.MethodPost, "/api/v1/connectors", `{"name":"docs","spec":{},"preset":"ask-all"}`, "application/json", http.StatusUnauthorized, "auth_required"},
+		"a create sent as a form is read as JSON": {http.MethodPost, "/api/v1/connectors", `{"name":"docs","spec":{},"preset":"ask-all"}`, "application/x-www-form-urlencoded", http.StatusUnauthorized, "auth_required"},
 		"data after the JSON value":               {http.MethodPost, "/api/v1/connectors", `{"name":"docs","spec":{}} ` + sentinel, "application/json", http.StatusBadRequest, "invalid_request"},
 		"an unknown member":                       {http.MethodPost, "/api/v1/connectors", `{"name":"docs","spec":{},"token":"` + sentinel + `"}`, "", http.StatusUnprocessableEntity, "invalid_request"},
 		"a requestId on a suspend":                {http.MethodPost, "/api/v1/connectors/docs/suspend", `{"requestId":"` + sentinel + `"}`, "", http.StatusUnprocessableEntity, "invalid_request"},

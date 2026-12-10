@@ -107,11 +107,55 @@ muster connects the new connector at once; the CRD's own default, `false`, would
 unserved until `restart_connector`. An explicit `false` stays.
 
 `update_connector` replaces the spec and keeps the stored approval settings, `suspended` and
-`restartRequestedAt`. A spec that leaves out `autoStart` (or sets it to null) keeps the stored
-value, or gets `true`, the create default, when none is stored; an explicit value is written as
-sent. `suspend_connector` writes `spec.suspended`, `restart_connector`
-`spec.restartRequestedAt`. The approval writes come later (`set_connector_approval`,
-giantswarm/giantswarm#39602).
+`restartRequestedAt`: a spec may leave them out or repeat them, and other approval settings are
+refused with a pointer to `set_connector_approval`. A spec that leaves out `autoStart` (or sets it
+to null) keeps the stored value, or gets `true`, the create default, when none is stored; an
+explicit value is written as sent. `suspend_connector` writes `spec.suspended`, `restart_connector`
+`spec.restartRequestedAt`.
+
+## Approval settings
+
+A connector's approval settings, `spec.approval`, say per tool whether a call runs (`Allow`), asks
+a person first (`Ask`) or is hidden (`Block`), and give a `rule` for every tool without an entry.
+muster enforces them; connector-manager only writes them, as the person, so whoever may update
+`mcpservers` in the namespace (the connector admins) may set them, and Kubernetes RBAC refuses
+everyone else.
+
+`create_connector` requires `preset` or `approval` and fails without them, listing the presets;
+`spec.approval` itself is refused there. `set_connector_approval` (REST
+`PUT /api/v1/connectors/{name}/approval`) writes the settings of an existing connector from
+exactly one of the two:
+
+- `approval`: `{rule, tools}`, written as sent. An empty object, a key other than `rule` and
+  `tools`, and a value other than `Allow`, `Ask` and `Block` are refused.
+- `preset`: `recommended` (rule `Ask`, a tool annotated `readOnlyHint: true` `Allow`, every other
+  tool `Ask`), `allow-all` or `ask-all`, which expands once into explicit settings. The values, the
+  preset names and the expansion are muster's own (`github.com/giantswarm/muster/v5/pkg/toolapproval`),
+  imported, not copied. The expansion needs the connector's tools, which only muster's catalogue
+  lists: the caller sends them as `tools`, each with its own name (the key `spec.approval` uses,
+  without muster's prefix) and its annotations. connector-manager does not call muster. Without
+  `tools`, as on every create, only the preset's rule is written, and the answer's `note` says so.
+
+Both refuse what muster's own connector write tools refused: both arguments, neither, an unknown
+preset. In mode commit `set_connector_approval` changes only `spec.approval`, in the connector's
+file in git when one holds it, as a suspension or restart does. In mode apply, a connector that the
+API server answers without the settings sent fails the call: an MCPServer CRD older than tool
+approval does not keep `spec.approval` (with strict field validation it refuses the field, and the
+answer says that muster must be upgraded first).
+
+## Concurrent writes
+
+`get_connector` and `list_connectors` answer an opaque `etag` for each connector, built from its
+uid and generation: muster's status updates do not change it, and a connector deleted and created
+again under its name gets another. Callers read nothing into it. `update_connector` and
+`set_connector_approval` take an optional `ifMatch`: when it is not the connector's etag now, the
+call is refused with `precondition_failed` and nothing is written; read the connector again. REST
+follows RFC 9110 conditional requests: `GET /api/v1/connectors/{name}` answers the etag in an
+`ETag` header, as a quoted entity tag, and the two writes take it in an `If-Match` header (`412`).
+
+Every change of a stored connector writes the object it read, with that read's
+`resourceVersion`, so a write made by someone else in between is refused with `conflict`, never
+overwritten.
 
 ## Apply and commit
 
@@ -124,16 +168,17 @@ Every write takes `dryRun` and `mode`.
   connector, or, for a new one or one that no Kustomization applies, its namespace. The target comes
   from Flux only; the caller cannot name a repository. The base branch is the branch Flux checks out
   of the Kustomization's GitRepository: its `spec.ref.branch`, or `<branch>` of a `spec.ref.name`
-  `refs/heads/<branch>`. A suspension or restart of a connector that
-  has a file in git (`suspend_connector`, `restart_connector`) starts from that file, as the head of
-  the base branch holds it, not from the live object: the pull request changes only
-  `spec.suspended` or `spec.restartRequestedAt`, and every other field stays as git has it. If the
+  `refs/heads/<branch>`. A suspension, restart or approval change of a connector
+  that has a file in git (`suspend_connector`, `restart_connector`, `set_connector_approval`) starts
+  from that file, as the head of the base branch holds it, not from the live object: the pull
+  request changes only `spec.suspended`, `spec.restartRequestedAt` or `spec.approval`, and every
+  other field stays as git has it. If the
   base moves on before the pull request is written, the call is refused with `conflict`: call
   again. The branch starts at the commit that was read, so a change the base gets after that check
   is a conflict in the pull request, never reverted. The dry run checks the file's connector with
   the change; a spec in git that holds `${...}`, which Flux fills in from the Kustomization's
   `spec.postBuild.substitute`, is checked with the change on the live connector instead, and the
-  file keeps the `${...}`. A suspension or restart of a connector whose file does not hold it alone
+  file keeps the `${...}`. Such a change of a connector whose file does not hold it alone
   (one `MCPServer` of its namespace and name; the namespace may be left out when the
   Kustomization's `spec.targetNamespace` sets it) is refused with `conflict`. A connector without a
   file, written live, goes to git as the live object holds it. `update_connector` writes the live
