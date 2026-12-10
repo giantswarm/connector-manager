@@ -79,6 +79,11 @@ paths:
         default: { $ref: "#/components/responses/Error" }
     post:
       summary: Create a connector
+      description: |
+        A spec that leaves out `autoStart` (or sets it to null) is written
+        with `autoStart: true`: muster connects the connector at once. An
+        explicit `false` stays, and muster then waits for a restart
+        (`POST /api/v1/connectors/{name}/restart`).
       operationId: createConnector
       x-mcp-tool: create_connector
       requestBody:

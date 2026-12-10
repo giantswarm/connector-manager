@@ -230,7 +230,7 @@ func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*co
 	return c, nil
 }
 
-// Create creates a connector.
+// Create creates a connector. A spec that leaves out autoStart gets true.
 func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
 	defer func() { s.audit(ctx, "create_connector", w, err) }()
 	if w, err = s.prepare(w); err != nil {
@@ -251,6 +251,14 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res
 	}
 	if err := s.served(ctx, w.Namespace); err != nil {
 		return nil, err
+	}
+	// The CRD defaults autoStart to false, and muster serves no tool of such
+	// a connector until restart_connector: a new connector starts unless its
+	// spec says otherwise. null counts as left out, as the API server reads
+	// it. The caller's spec stays as sent.
+	if spec["autoStart"] == nil {
+		spec = maps.Clone(spec)
+		spec["autoStart"] = true
 	}
 	obj := connector.Object(w.Namespace, w.Name, spec)
 	request := gitops.Request{Namespace: w.Namespace, Verb: "create", Tool: "create_connector",

@@ -97,6 +97,10 @@ namespace, `family`, `auth.forwardToken`, `auth.forwardIdentity`, `auth.tokenExc
 A credential typed into a plain header value is refused, and `get` and `list` show every header
 value as `(hidden)`; an update that sends `(hidden)` back keeps the stored value.
 
+`create_connector` writes `spec.autoStart: true` when the spec leaves it out (or sets it to null), so
+muster connects the new connector at once; the CRD's own default, `false`, would leave its tools
+unserved until `restart_connector`. An explicit `false` stays.
+
 `update_connector` replaces the spec and keeps the stored approval settings, `suspended` and
 `restartRequestedAt`. `suspend_connector` writes `spec.suspended`, `restart_connector`
 `spec.restartRequestedAt`. The approval writes come later (`set_connector_approval`,
