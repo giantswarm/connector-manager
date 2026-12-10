@@ -24,6 +24,7 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -100,6 +101,9 @@ type Write struct {
 	Name      string
 	Mode      string
 	DryRun    bool
+	// IfMatch is the etag the caller read the connector with: the write is
+	// refused when the connector has changed since. Empty: no precondition.
+	IfMatch string
 }
 
 // Result is a write's answer.
@@ -119,6 +123,9 @@ type Result struct {
 	Pending bool `json:"pending,omitempty"`
 	// Commit is the pull request of mode commit.
 	Commit *gitops.Result `json:"commit,omitempty"`
+	// Note tells what the caller may not expect: a preset with no tools to
+	// expand to wrote only its rule.
+	Note string `json:"note,omitempty"`
 	// Next says what follows.
 	Next string `json:"next"`
 }
@@ -230,8 +237,10 @@ func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*co
 	return c, nil
 }
 
-// Create creates a connector. A spec that leaves out autoStart gets true.
-func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res *Result, err error) {
+// Create creates a connector with the approval settings the caller sent: a
+// preset expands from no tools, so only its rule is written. A spec that
+// leaves out autoStart gets true.
+func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec, approvalArgs connector.ApprovalArgs) (res *Result, err error) {
 	defer func() { s.audit(ctx, "create_connector", w, err) }()
 	if w, err = s.prepare(w); err != nil {
 		return nil, err
@@ -243,6 +252,11 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res
 		return nil, err
 	}
 	if err := connector.RefusePlainCredentials(connector.Headers(spec), nil); err != nil {
+		return nil, err
+	}
+	approvalArgs.Tools = nil
+	approval, note, err := approvalArgs.Settings("create_connector")
+	if err != nil {
 		return nil, err
 	}
 	caller, err := s.authorize(ctx, w.Namespace, "", "create")
@@ -260,7 +274,10 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res
 		spec = maps.Clone(spec)
 		spec["autoStart"] = true
 	}
-	obj := connector.Object(w.Namespace, w.Name, spec)
+	obj, err := connector.WithApproval(connector.Object(w.Namespace, w.Name, spec), approval)
+	if err != nil {
+		return nil, err
+	}
 	request := gitops.Request{Namespace: w.Namespace, Verb: "create", Tool: "create_connector",
 		Summary: fmt.Sprintf("Create connector %s/%s", w.Namespace, w.Name)}
 	stop, credential, err := s.newSecret(ctx, caller, w, obj, true, &request)
@@ -274,10 +291,62 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec) (res
 	if w.Mode == ModeCommit {
 		request.Write = connector.ForGit(obj)
 		res, err = s.commit(ctx, w, request)
-		return withCredential(res, credential), err
+		return withNote(withCredential(res, credential), note), err
+	}
+	if err := approvalStored(w, written.Object["spec"], approval); err != nil {
+		return nil, err
 	}
 	res, err = s.applied(w, written)
-	return withCredential(res, credential), err
+	return withNote(withCredential(res, credential), note), err
+}
+
+// SetApproval writes a connector's approval settings, spec.approval, from a
+// preset or explicit settings; a preset expands from the tools the caller
+// sent. In mode commit it changes spec.approval only, in the connector's
+// file in git when one holds it.
+func (s *Service) SetApproval(ctx context.Context, w Write, approvalArgs connector.ApprovalArgs) (res *Result, err error) {
+	defer func() { s.audit(ctx, "set_connector_approval", w, err) }()
+	approval, note, err := approvalArgs.Settings("set_connector_approval")
+	if err != nil {
+		return nil, err
+	}
+	res, err = s.modify(ctx, &w, "set_connector_approval", "set-approval", "Set the approval settings of", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, []string, error) {
+		out, err := connector.WithApproval(stored, approval)
+		return out, storedHeaders(stored), err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if w.Mode == ModeApply {
+		if err := approvalStored(w, res.Connector.Spec, approval); err != nil {
+			return nil, err
+		}
+	}
+	return withNote(res, note), nil
+}
+
+// approvalStored refuses a write in mode apply whose connector, as the API
+// server answered it, does not hold the approval settings sent: a CRD that
+// does not know spec.approval drops it.
+func approvalStored(w Write, spec any, approval *musterv1alpha1.MCPServerApproval) error {
+	asMap, _ := spec.(map[string]any)
+	if connector.HoldsApproval(asMap, approval) {
+		return nil
+	}
+	written := "the connector was written without them"
+	if w.DryRun {
+		written = "nothing was written"
+	}
+	return fmt.Errorf("%w: connector %s/%s does not hold the approval settings sent: this installation's MCPServer CRD does not keep spec.approval (muster before tool approval), so %s; muster must be upgraded first",
+		apperr.ErrUnsupported, w.Namespace, w.Name, written)
+}
+
+// withNote adds a note to a write's answer.
+func withNote(res *Result, note string) *Result {
+	if res != nil && note != "" {
+		res.Note = note
+	}
+	return res
 }
 
 // newSecret lands the new key of obj's spec, when a Secret reference of it
@@ -379,6 +448,13 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	stored, err := s.read(ctx, caller, w.Namespace, w.Name)
 	if err != nil {
 		return nil, err
+	}
+	// The write below keeps the resourceVersion of this read, so a change
+	// made after it is a conflict; ifMatch also refuses one made since the
+	// caller's own read.
+	if w.IfMatch != "" && w.IfMatch != connector.ETag(stored) {
+		return nil, fmt.Errorf("%w: connector %s/%s has changed since you read it (ifMatch is not its etag now): read it again with get_connector and make your change on what it holds now",
+			apperr.ErrPreconditionFailed, w.Namespace, w.Name)
 	}
 	own := s.clients.Own().Dynamic
 	applied, err := gitops.Applying(ctx, own, stored)
@@ -494,8 +570,18 @@ func (s *Service) applied(w Write, written *unstructured.Unstructured) (*Result,
 	res := &Result{Mode: ModeApply, DryRun: w.DryRun, Connector: connector.FromObject(written), Next: "muster reconciles the connector; its status shows in get_connector"}
 	if w.DryRun {
 		res.Next = "the API server admitted the change as you; re-run without dryRun to write it"
+		res.Connector = dryRunView(written)
 	}
 	return res, nil
+}
+
+// dryRunView is the connector a dry run admitted, without an etag: its
+// version is that of a write that did not take place, which another write
+// may take next.
+func dryRunView(admitted *unstructured.Unstructured) *connector.Connector {
+	c := connector.FromObject(admitted)
+	c.ETag = ""
+	return c
 }
 
 // commit opens the pull request of a write in mode commit, after the dry run
@@ -649,7 +735,11 @@ func kubeError(err error, what string) error {
 	}
 	var status apierrors.APIStatus
 	if errors.As(err, &status) {
-		return fmt.Errorf("%w: %s: %s", class, what, status.Status().Message)
+		message := status.Status().Message
+		if strings.Contains(message, `unknown field "spec.approval"`) {
+			message += ": this installation's MCPServer CRD does not know spec.approval (muster before tool approval); muster must be upgraded first"
+		}
+		return fmt.Errorf("%w: %s: %s", class, what, message)
 	}
 	return fmt.Errorf("%w: %s: %v", class, what, err)
 }

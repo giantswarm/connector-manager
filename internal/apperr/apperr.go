@@ -15,6 +15,9 @@ var (
 	// ErrConflict is a write the current state of the connector or its
 	// repository does not allow.
 	ErrConflict = errors.New("conflict")
+	// ErrPreconditionFailed is a write whose ifMatch names a connector that
+	// has changed since the caller read it.
+	ErrPreconditionFailed = errors.New("precondition failed")
 	// ErrGitOpsOwned is a live write on a connector Flux applies from git.
 	ErrGitOpsOwned = errors.New("gitops_owned")
 	// ErrNotServed is a namespace muster does not serve, or one that does

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
 	policymcpgo "github.com/giantswarm/mcp-toolkit/toolpolicy/mcpgo"
+	"github.com/giantswarm/muster/v5/pkg/toolapproval"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 
@@ -30,13 +32,15 @@ const (
 	ToolDeleteConnector  = "delete_connector"
 	ToolSuspendConnector = "suspend_connector"
 	ToolRestartConnector = "restart_connector"
+
+	ToolSetConnectorApproval = "set_connector_approval"
 )
 
 // ToolNames lists every tool the MCP server registers.
 func ToolNames() []string {
 	return []string{
 		ToolGetInfo, ToolListConnectors, ToolGetConnector, ToolCreateConnector, ToolUpdateConnector,
-		ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector,
+		ToolSetConnectorApproval, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector,
 	}
 }
 
@@ -47,6 +51,10 @@ const (
 	argDryRun    = "dryRun"
 	argMode      = "mode"
 	argSuspended = "suspended"
+	argPreset    = "preset"
+	argApproval  = "approval"
+	argTools     = "tools"
+	argIfMatch   = "ifMatch"
 )
 
 // specDescription is the spec argument's description.
@@ -118,6 +126,33 @@ func nameArg() mcp.ToolOption {
 	return mcp.WithString(argName, mcp.Required(), mcp.Description("Name of the connector (the MCPServer)"))
 }
 
+// The JSON Schema words of the approval arguments.
+const (
+	schemaType   = "type"
+	schemaObject = "object"
+)
+
+// presets names muster's approval presets.
+func presets() string { return strings.Join(toolapproval.ApprovalPresets(), ", ") }
+
+// approvalArgs are the preset and approval arguments of create_connector and
+// set_connector_approval.
+func approvalArgs(presetUse string) mcp.ToolOption {
+	setting := map[string]any{schemaType: "string", "enum": []string{toolapproval.ApprovalAllow, toolapproval.ApprovalAsk, toolapproval.ApprovalBlock}}
+	return func(t *mcp.Tool) {
+		mcp.WithString(argPreset, mcp.Enum(toolapproval.ApprovalPresets()...), mcp.Description(presetUse+"; not with approval"))(t)
+		mcp.WithObject(argApproval, mcp.Description("Explicit settings {rule, tools: {<tool>: setting}}: rule covers every tool without an entry, new ones too; not with preset"),
+			mcp.Properties(map[string]any{"rule": setting, "tools": map[string]any{schemaType: schemaObject, "additionalProperties": setting}}),
+			mcp.AdditionalProperties(false))(t)
+	}
+}
+
+// ifMatchArg is the precondition of update_connector and
+// set_connector_approval.
+func ifMatchArg() mcp.ToolOption {
+	return mcp.WithString(argIfMatch, mcp.Description("The etag get_connector or list_connectors answered: refused (precondition_failed) when the connector changed since"))
+}
+
 // writeArgs are the dryRun and mode arguments of every write.
 func writeArgs() mcp.ToolOption {
 	return func(t *mcp.Tool) {
@@ -163,10 +198,10 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolCreateConnector,
 		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.",
-			"spec.autoStart is true when left out: muster connects the connector at once; false waits for restart_connector. "+specKinds+
-				" approval and restartRequestedAt are not written here."),
+			"Needs preset or approval. spec.autoStart is true when left out; false waits for restart_connector. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		approvalArgs("A preset: "+presets()+"; a new connector lists no tools, so only its rule is written"),
 		requestIDArg(),
 		writeArgs(),
 		write(false, false),
@@ -178,10 +213,26 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 				"a header sent as (hidden) keeps its value. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		ifMatchArg(),
 		requestIDArg(),
 		writeArgs(),
 		write(true, true),
 	), t.credentials.run(t.update))
+
+	s.AddTool(mcp.NewTool(ToolSetConnectorApproval,
+		tooldescmcpgo.Describe("Set a connector's approval settings (spec.approval), as you: per tool Allow, Ask or Block, and a rule for the rest.",
+			"muster enforces them: Allow runs, Ask asks a person first, Block hides the tool. Pass approval, or a preset that expands, once, from tools: "+
+				"the connector's tools as muster's catalogue lists them. Without tools only the preset's rule is written."),
+		nameArg(), namespaceArg(),
+		approvalArgs("A preset: "+presets()),
+		mcp.WithArray(argTools, mcp.Description("With preset: the connector's tools from muster's catalogue, each {name, annotations}, name without muster's prefix"),
+			mcp.Items(map[string]any{schemaType: schemaObject, "required": []string{argName}, "properties": map[string]any{
+				argName: map[string]any{schemaType: "string"}, "annotations": map[string]any{schemaType: schemaObject},
+			}})),
+		ifMatchArg(),
+		writeArgs(),
+		write(true, true),
+	), t.setApproval)
 
 	s.AddTool(mcp.NewTool(ToolDeleteConnector,
 		tooldescmcpgo.Describe("Delete a connector, as you.", "A Secret the connector names stays."),
@@ -249,7 +300,8 @@ func (t *tools) create(ctx context.Context, req mcp.CallToolRequest) (*service.R
 	if err != nil {
 		return nil, err
 	}
-	return t.svc.Create(ctx, w, spec)
+	args := req.GetArguments()
+	return t.svc.Create(ctx, w, spec, connector.ApprovalArgs{Preset: args[argPreset], Approval: args[argApproval]})
 }
 
 func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
@@ -257,7 +309,22 @@ func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*service.R
 	if err != nil {
 		return nil, err
 	}
+	if w.IfMatch, err = stringArg(req, argIfMatch); err != nil {
+		return nil, err
+	}
 	return t.svc.Update(ctx, w, spec)
+}
+
+func (t *tools) setApproval(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	w, err := writeOf(req)
+	if err != nil {
+		return errResult(err), nil
+	}
+	if w.IfMatch, err = stringArg(req, argIfMatch); err != nil {
+		return errResult(err), nil
+	}
+	args := req.GetArguments()
+	return writeResult(t.svc.SetApproval(ctx, w, connector.ApprovalArgs{Preset: args[argPreset], Approval: args[argApproval], Tools: args[argTools]}))
 }
 
 func (t *tools) deleteConnector(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

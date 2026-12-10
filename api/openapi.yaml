@@ -1,5 +1,62 @@
 components:
   schemas:
+    ApprovalBody:
+      additionalProperties: false
+      properties:
+        approval:
+          additionalProperties: false
+          description: "Explicit settings, written as sent: `rule` covers every tool without an entry in `tools`, new ones too; `tools` maps a tool's own name to its setting. Not with `preset`"
+          properties:
+            rule:
+              enum:
+                - Allow
+                - Ask
+                - Block
+              type: string
+            tools:
+              additionalProperties:
+                enum:
+                  - Allow
+                  - Ask
+                  - Block
+                type: string
+              type: object
+          type: object
+        dryRun:
+          description: Write nothing; the API server checks the write as you, and mode commit shows the pull request it would open
+          type: boolean
+        mode:
+          description: apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from
+          type: string
+        namespace:
+          description: The connector's namespace; default muster's
+          type: string
+        preset:
+          description: A preset muster expands into explicit settings; not with `approval`
+          enum:
+            - recommended
+            - allow-all
+            - ask-all
+          type: string
+        tools:
+          description: "With preset: the connector's tools as muster's catalogue lists them"
+          items:
+            additionalProperties: true
+            properties:
+              annotations:
+                additionalProperties: true
+                description: The tool's MCP annotations; `recommended` allows a tool whose `readOnlyHint` is true
+                type: object
+              name:
+                description: "The tool's own name, as `spec.approval` keys it: without muster's prefix"
+                type: string
+            required:
+              - name
+            type: object
+          type:
+            - array
+            - "null"
+      type: object
     Commit:
       additionalProperties: false
       properties:
@@ -57,6 +114,8 @@ components:
     Connector:
       additionalProperties: false
       properties:
+        etag:
+          type: string
         managedInGit:
           type: string
         name:
@@ -90,6 +149,25 @@ components:
     CreateBody:
       additionalProperties: false
       properties:
+        approval:
+          additionalProperties: false
+          description: "Explicit settings, written as sent: `rule` covers every tool without an entry in `tools`, new ones too; `tools` maps a tool's own name to its setting. Not with `preset`"
+          properties:
+            rule:
+              enum:
+                - Allow
+                - Ask
+                - Block
+              type: string
+            tools:
+              additionalProperties:
+                enum:
+                  - Allow
+                  - Ask
+                  - Block
+                type: string
+              type: object
+          type: object
         dryRun:
           description: Write nothing; the API server checks the write as you, and mode commit shows the pull request it would open
           type: boolean
@@ -102,13 +180,20 @@ components:
         namespace:
           description: The connector's namespace; default muster's
           type: string
+        preset:
+          description: A preset muster expands into explicit settings; not with `approval`
+          enum:
+            - recommended
+            - allow-all
+            - ask-all
+          type: string
         requestId:
           description: Any new value starts a new key entry after one was cancelled or ended uncertain
           maxLength: 128
           type: string
         spec:
           additionalProperties: true
-          description: "A muster MCPServer spec (muster's API types; the API server's CRD and admission policies validate it). Connector kinds: no authentication; per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from a Secret: an API-key header (`headersFrom`), an OAuth client (`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference with a Secret name uses that Secret; muster's admission decides which you may name. A `headersFrom` entry or an authorization server `clientCredentialsSecretRef` without a name asks for a new key, one per request: a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, `tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` and `restartRequestedAt` are refused here."
+          description: "A muster MCPServer spec (muster's API types; the API server's CRD and admission policies validate it). Connector kinds: no authentication; per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from a Secret: an API-key header (`headersFrom`), an OAuth client (`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference with a Secret name uses that Secret; muster's admission decides which you may name. A `headersFrom` entry or an authorization server `clientCredentialsSecretRef` without a name asks for a new key, one per request: a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, `tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` (the body's own `preset` or `approval` on a create) and `restartRequestedAt` are refused here."
           type: object
       required:
         - name
@@ -249,6 +334,8 @@ components:
           type: string
         next:
           type: string
+        note:
+          type: string
         pending:
           type: boolean
       required:
@@ -290,7 +377,7 @@ components:
           type: string
         spec:
           additionalProperties: true
-          description: "A muster MCPServer spec (muster's API types; the API server's CRD and admission policies validate it). Connector kinds: no authentication; per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from a Secret: an API-key header (`headersFrom`), an OAuth client (`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference with a Secret name uses that Secret; muster's admission decides which you may name. A `headersFrom` entry or an authorization server `clientCredentialsSecretRef` without a name asks for a new key, one per request: a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, `tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` and `restartRequestedAt` are refused here."
+          description: "A muster MCPServer spec (muster's API types; the API server's CRD and admission policies validate it). Connector kinds: no authentication; per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from a Secret: an API-key header (`headersFrom`), an OAuth client (`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference with a Secret name uses that Secret; muster's admission decides which you may name. A `headersFrom` entry or an authorization server `clientCredentialsSecretRef` without a name asks for a new key, one per request: a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, `tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` (the body's own `preset` or `approval` on a create) and `restartRequestedAt` are refused here."
           type: object
       required:
         - spec
@@ -318,7 +405,7 @@ info:
     - `apply` (default) writes live, as you. A connector managed in git (a Flux Kustomization that applies to this cluster, with no `spec.kubeConfig`, and whose inventory lists it) answers `409 gitops_owned`, pointing at mode commit. Labels of a Kustomization that has recorded no inventory yet also answer `409 gitops_owned`: call again once Flux applied it. A connector that Flux applies from a source that gives no commit target (one that is not git, or a GitRepository that follows no branch) answers `409 gitops_owned`, naming the cause.
     - `commit` runs the same check as you (a server-side dry run), then opens a pull request as you in the repository Flux applies the connector, or its namespace, from. The target comes from Flux only.
 
-    A refusal or a failure is an RFC 9457 problem whose `error` member carries a stable code: `invalid_request` (400; 422 for a body member the route does not take), `auth_required` (401), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409), `repository_unavailable` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), `timeout` (504), `internal_error` (500).
+    A refusal or a failure is an RFC 9457 problem whose `error` member carries a stable code: `invalid_request` (400; 422 for a body member the route does not take), `auth_required` (401), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409), `precondition_failed` and `repository_unavailable` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), `timeout` (504), `internal_error` (500).
 
     The same operations are MCP tools on a listener of their own (through muster, `x_<server>_<tool>`; tool names in `x-mcp-tool`). The answers are the same JSON.
   title: connector-manager API
@@ -353,7 +440,7 @@ paths:
       summary: List the connectors of a namespace
       x-mcp-tool: list_connectors
     post:
-      description: "A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. An explicit `false` stays, and muster then waits for a restart (`POST /api/v1/connectors/{name}/restart`)."
+      description: "The body needs `preset` or `approval`, the connector's approval settings: a new connector lists no tools yet, so a preset writes its `rule` only. A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. An explicit `false` stays, and muster then waits for a restart (`POST /api/v1/connectors/{name}/restart`)."
       operationId: createConnector
       requestBody:
         content:
@@ -436,7 +523,7 @@ paths:
       summary: Delete a connector; a Secret it names stays
       x-mcp-tool: delete_connector
     get:
-      description: Header values are hidden.
+      description: Header values are hidden. The `ETag` header carries the connector's `etag` as an entity tag, for `If-Match`.
       operationId: getConnector
       parameters:
         - description: The connector's name (the MCPServer)
@@ -460,6 +547,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/Connector"
           description: OK
+          headers:
+            ETag:
+              schema:
+                description: The connector's etag as an entity tag, for If-Match
+                type: string
         default:
           content:
             application/problem+json:
@@ -469,7 +561,7 @@ paths:
       summary: Get one connector
       x-mcp-tool: get_connector
     put:
-      description: "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent."
+      description: "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. A spec with other approval settings is refused: `PUT /api/v1/connectors/{name}/approval` changes them. A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent. An `If-Match` header with the connector's entity tag (`getConnector`'s `ETag`) refuses the write with `412 precondition_failed` when the connector has changed since it was read."
       operationId: updateConnector
       parameters:
         - description: The connector's name (the MCPServer)
@@ -478,6 +570,12 @@ paths:
           required: true
           schema:
             description: The connector's name (the MCPServer)
+            type: string
+        - description: "The ETag of getConnector, or a listed connector's etag in double quotes: refused 412 precondition_failed when the connector changed since"
+          in: header
+          name: If-Match
+          schema:
+            description: "The ETag of getConnector, or a listed connector's etag in double quotes: refused 412 precondition_failed when the connector changed since"
             type: string
       requestBody:
         content:
@@ -506,6 +604,45 @@ paths:
           description: Error
       summary: Replace a connector's spec
       x-mcp-tool: update_connector
+  /api/v1/connectors/{name}/approval:
+    put:
+      description: "muster enforces them: `Allow` runs a tool, `Ask` asks a person first, `Block` hides it. The body takes `approval`, written as sent, or a `preset` that expands, once, from `tools`: the connector's tools as muster's catalogue lists them, each with its own name. Without `tools` only the preset's `rule` is written, and `note` says so. In mode commit only `spec.approval` changes, in the connector's file in git when one holds it. An `If-Match` header with the connector's entity tag (`getConnector`'s `ETag`) refuses the write with `412 precondition_failed` when the connector has changed since it was read."
+      operationId: setConnectorApproval
+      parameters:
+        - description: The connector's name (the MCPServer)
+          in: path
+          name: name
+          required: true
+          schema:
+            description: The connector's name (the MCPServer)
+            type: string
+        - description: "The ETag of getConnector, or a listed connector's etag in double quotes: refused 412 precondition_failed when the connector changed since"
+          in: header
+          name: If-Match
+          schema:
+            description: "The ETag of getConnector, or a listed connector's etag in double quotes: refused 412 precondition_failed when the connector changed since"
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApprovalBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Result"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      summary: Set a connector's approval settings (spec.approval)
+      x-mcp-tool: set_connector_approval
   /api/v1/connectors/{name}/restart:
     post:
       operationId: restartConnector

@@ -5,16 +5,20 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/giantswarm/mcp-oauth/handler"
 	"github.com/giantswarm/mcp-toolkit/openapi"
+	"github.com/giantswarm/muster/v5/pkg/toolapproval"
 
 	spec "github.com/giantswarm/connector-manager/api"
+	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/connector"
 	"github.com/giantswarm/connector-manager/internal/gitops"
@@ -66,13 +70,21 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	huma.Register(api, operation(http.MethodGet, "listConnectors", ToolListConnectors, "/connectors",
 		"List the connectors of a namespace", "Header values are hidden."), h.list)
 	huma.Register(api, writeOperation(api, http.MethodPost, "createConnector", ToolCreateConnector, "/connectors", http.StatusCreated,
-		"Create a connector", "A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. "+
+		"Create a connector", "The body needs `preset` or `approval`, the connector's approval settings: a new connector lists no tools yet, so a preset writes its `rule` only. "+
+			"A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. "+
 			"An explicit `false` stays, and muster then waits for a restart (`POST /api/v1/connectors/{name}/restart`)."), h.create)
 	huma.Register(api, operation(http.MethodGet, "getConnector", ToolGetConnector, "/connectors/{name}",
-		"Get one connector", "Header values are hidden."), h.get)
+		"Get one connector", "Header values are hidden. The `ETag` header carries the connector's `etag` as an entity tag, for `If-Match`."), h.get)
 	huma.Register(api, writeOperation(api, http.MethodPut, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
 		"Replace a connector's spec", "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. "+
-			"A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent."), h.update)
+			"A spec with other approval settings is refused: `PUT /api/v1/connectors/{name}/approval` changes them. "+
+			"A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent. "+
+			ifMatchDoc), h.update)
+	huma.Register(api, operation(http.MethodPut, "setConnectorApproval", ToolSetConnectorApproval, "/connectors/{name}/approval",
+		"Set a connector's approval settings (spec.approval)", "muster enforces them: `Allow` runs a tool, `Ask` asks a person first, `Block` hides it. "+
+			"The body takes `approval`, written as sent, or a `preset` that expands, once, from `tools`: the connector's tools as muster's catalogue lists them, each with its own name. "+
+			"Without `tools` only the preset's `rule` is written, and `note` says so. In mode commit only `spec.approval` changes, in the connector's file in git when one holds it. "+
+			ifMatchDoc), h.setApproval)
 	huma.Register(api, operation(http.MethodDelete, "deleteConnector", ToolDeleteConnector, "/connectors/{name}",
 		"Delete a connector; a Secret it names stays", ""), h.deleteConnector)
 	huma.Register(api, operation(http.MethodPost, "suspendConnector", ToolSuspendConnector, "/connectors/{name}/suspend",
@@ -190,13 +202,91 @@ const specDoc = "A muster MCPServer spec (muster's API types; the API server's C
 	"a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, " +
 	"`tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, " +
 	"and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. " +
-	"A credential in a plain `headers` value is refused. `approval` and `restartRequestedAt` are refused here."
+	"A credential in a plain `headers` value is refused. `approval` (the body's own `preset` or `approval` on a create) and `restartRequestedAt` are refused here."
 
 type createBody struct {
 	Name string     `json:"name" doc:"The connector's name (the MCPServer)"`
 	Spec specObject `json:"spec"`
+	ApprovalFields
 	WriteFields
 	RequestID string `json:"requestId,omitempty" maxLength:"128" doc:"Any new value starts a new key entry after one was cancelled or ended uncertain"`
+}
+
+// presetName is the name of one of muster's approval presets.
+type presetName string
+
+// Schema lists muster's presets.
+func (presetName) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Enum: anys(toolapproval.ApprovalPresets()...),
+		Description: "A preset muster expands into explicit settings; not with `approval`"}
+}
+
+// approvalObject is explicit approval settings, as spec.approval holds them.
+type approvalObject map[string]any
+
+// Schema is spec.approval's: a rule and per-tool settings.
+func (approvalObject) Schema(huma.Registry) *huma.Schema {
+	setting := &huma.Schema{Type: huma.TypeString, Enum: anys(toolapproval.ApprovalAllow, toolapproval.ApprovalAsk, toolapproval.ApprovalBlock)}
+	return &huma.Schema{Type: huma.TypeObject, AdditionalProperties: false, Description: "Explicit settings, written as sent: `rule` covers every tool without an entry in `tools`, " +
+		"new ones too; `tools` maps a tool's own name to its setting. Not with `preset`",
+		Properties: map[string]*huma.Schema{"rule": setting, "tools": {Type: huma.TypeObject, AdditionalProperties: setting}}}
+}
+
+// toolObject is a tool of muster's catalogue a preset expands from.
+type toolObject map[string]any
+
+// Schema is a catalogue entry's: its own name and its annotations; other
+// members are left alone.
+func (toolObject) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeObject, AdditionalProperties: true, Required: []string{argName},
+		Properties: map[string]*huma.Schema{
+			argName:       {Type: huma.TypeString, Description: "The tool's own name, as `spec.approval` keys it: without muster's prefix"},
+			"annotations": {Type: huma.TypeObject, AdditionalProperties: true, Description: "The tool's MCP annotations; `recommended` allows a tool whose `readOnlyHint` is true"},
+		}}
+}
+
+func anys(values ...string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
+}
+
+// ApprovalFields are the approval settings of a create and of setting them.
+type ApprovalFields struct {
+	Preset   presetName     `json:"preset,omitempty"`
+	Approval approvalObject `json:"approval,omitempty"`
+}
+
+func (f ApprovalFields) args(tools []toolObject) connector.ApprovalArgs {
+	var out connector.ApprovalArgs
+	if f.Preset != "" {
+		out.Preset = string(f.Preset)
+	}
+	if f.Approval != nil {
+		out.Approval = map[string]any(f.Approval)
+	}
+	if tools != nil {
+		list := make([]any, len(tools))
+		for i, tool := range tools {
+			list[i] = map[string]any(tool)
+		}
+		out.Tools = list
+	}
+	return out
+}
+
+type approvalBody struct {
+	ApprovalFields
+	Tools []toolObject `json:"tools,omitempty" doc:"With preset: the connector's tools as muster's catalogue lists them"`
+	WriteFields
+}
+
+type approvalInput struct {
+	Name    string `path:"name" doc:"The connector's name (the MCPServer)"`
+	IfMatch string `header:"If-Match" doc:"The ETag of getConnector, or a listed connector's etag in double quotes: refused 412 precondition_failed when the connector changed since"`
+	Body    approvalBody
 }
 
 type updateBody struct {
@@ -218,8 +308,9 @@ type createInput struct {
 }
 
 type updateInput struct {
-	Name string `path:"name" doc:"The connector's name (the MCPServer)"`
-	Body updateBody
+	Name    string `path:"name" doc:"The connector's name (the MCPServer)"`
+	IfMatch string `header:"If-Match" doc:"The ETag of getConnector, or a listed connector's etag in double quotes: refused 412 precondition_failed when the connector changed since"`
+	Body    updateBody
 	// RawBody is the body as sent: the credential operation an update opens
 	// is bound to it.
 	RawBody []byte
@@ -249,6 +340,7 @@ type connectorsOutput struct {
 }
 
 type connectorOutput struct {
+	ETag string `header:"ETag" doc:"The connector's etag as an entity tag, for If-Match"`
 	Body *connector.Connector
 }
 
@@ -296,12 +388,12 @@ func (h *REST) get(ctx context.Context, in *NameParams) (*connectorOutput, error
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
-	return &connectorOutput{Body: c}, nil
+	return &connectorOutput{ETag: `"` + c.ETag + `"`, Body: c}, nil
 }
 
 func (h *REST) create(ctx context.Context, in *createInput) (*resultOutput, error) {
 	ctx = withRequest(ctx, ToolCreateConnector, in.RawBody)
-	res, err := h.svc.Create(ctx, in.Body.write(in.Body.Name), connector.Spec(in.Body.Spec))
+	res, err := h.svc.Create(ctx, in.Body.write(in.Body.Name), connector.Spec(in.Body.Spec), in.Body.args(nil))
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
@@ -310,11 +402,45 @@ func (h *REST) create(ctx context.Context, in *createInput) (*resultOutput, erro
 
 func (h *REST) update(ctx context.Context, in *updateInput) (*resultOutput, error) {
 	ctx = withRequest(ctx, ToolUpdateConnector+"/"+in.Name, in.RawBody)
-	res, err := h.svc.Update(ctx, in.Body.write(in.Name), connector.Spec(in.Body.Spec))
+	w := in.Body.write(in.Name)
+	var err error
+	if w.IfMatch, err = entityTag(in.IfMatch); err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	res, err := h.svc.Update(ctx, w, connector.Spec(in.Body.Spec))
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
 	return respond(res, http.StatusOK), nil
+}
+
+func (h *REST) setApproval(ctx context.Context, in *approvalInput) (*resultOutput, error) {
+	w := in.Body.write(in.Name)
+	var err error
+	if w.IfMatch, err = entityTag(in.IfMatch); err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	res, err := h.svc.SetApproval(ctx, w, in.Body.args(in.Body.Tools))
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	return respond(res, http.StatusOK), nil
+}
+
+// ifMatchDoc describes If-Match.
+const ifMatchDoc = "An `If-Match` header with the connector's entity tag (`getConnector`'s `ETag`) refuses the write with `412 precondition_failed` when the connector has changed since it was read."
+
+// entityTag reads an If-Match header: one strong entity tag, the etag in
+// double quotes (RFC 9110 section 8.8.3), as getConnector's ETag gives it.
+// None: no precondition.
+func entityTag(header string) (string, error) {
+	if header == "" {
+		return "", nil
+	}
+	if len(header) < 3 || header[0] != '"' || header[len(header)-1] != '"' || strings.Contains(header[1:len(header)-1], `"`) {
+		return "", fmt.Errorf("%w: If-Match must be one entity tag in double quotes, as getConnector's ETag header gives it", apperr.ErrInvalid)
+	}
+	return header[1 : len(header)-1], nil
 }
 
 func (h *REST) deleteConnector(ctx context.Context, in *deleteInput) (*resultOutput, error) {
@@ -382,7 +508,7 @@ const apiDescription = "Connector management for the Giant Swarm Agent Platform.
 	"or its namespace, from. The target comes from Flux only.\n\n" +
 	"A refusal or a failure is an RFC 9457 problem whose `error` member carries a stable code: `invalid_request` (400; 422 for a body member " +
 	"the route does not take), `auth_required` (401), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409), " +
-	"`repository_unavailable` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), " +
+	"`precondition_failed` and `repository_unavailable` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), " +
 	"`timeout` (504), `internal_error` (500).\n\n" +
 	"The same operations are MCP tools on a listener of their own (through muster, `x_<server>_<tool>`; tool names in `x-mcp-tool`). " +
 	"The answers are the same JSON."

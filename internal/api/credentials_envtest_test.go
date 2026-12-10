@@ -234,7 +234,7 @@ func TestEnvtestCredentials(t *testing.T) {
 	const searchSecret = "tenant-credential-connector-search-" + secretSuffix // #nosec G101 -- a Secret's name
 
 	t.Run("an API key connector: a new key in mode apply lands once the person saved it", func(t *testing.T) {
-		args := map[string]any{"name": "search", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
+		args := map[string]any{"preset": "ask-all", "name": "search", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
 		text, isErr := h.tool("orgadmin", ToolCreateConnector, args)
 		require.True(t, isErr, text)
 		op := api.latest(t)
@@ -268,7 +268,7 @@ func TestEnvtestCredentials(t *testing.T) {
 	})
 
 	t.Run("an API key connector: a new key in mode commit lands in one pull request with the connector", func(t *testing.T) {
-		args := map[string]any{"name": "wiki", "namespace": gitOrgNS, "spec": apiKeySpec("Authorization", ""), "mode": service.ModeCommit}
+		args := map[string]any{"preset": "ask-all", "name": "wiki", "namespace": gitOrgNS, "spec": apiKeySpec("Authorization", ""), "mode": service.ModeCommit}
 		before := len(h.remote.PullRequests())
 		_, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.True(t, isErr)
@@ -295,7 +295,7 @@ func TestEnvtestCredentials(t *testing.T) {
 	})
 
 	t.Run("an OAuth client connector: a new client in mode apply, with muster's redirect URI to register", func(t *testing.T) {
-		args := map[string]any{"name": "tracker", "namespace": orgNS, "spec": oauthClientSpec()}
+		args := map[string]any{"preset": "ask-all", "name": "tracker", "namespace": orgNS, "spec": oauthClientSpec()}
 		redirectURI := musterURL + "/oauth/ns/" + orgNS + "/callback"
 		text, isErr := h.tool("orgadmin", ToolCreateConnector, args)
 		require.True(t, isErr, text)
@@ -315,7 +315,7 @@ func TestEnvtestCredentials(t *testing.T) {
 	})
 
 	t.Run("an OAuth client connector: a new client in mode commit", func(t *testing.T) {
-		args := map[string]any{"name": "tickets", "namespace": gitOrgNS, "spec": oauthClientSpec(), "mode": service.ModeCommit}
+		args := map[string]any{"preset": "ask-all", "name": "tickets", "namespace": gitOrgNS, "spec": oauthClientSpec(), "mode": service.ModeCommit}
 		text, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.True(t, isErr)
 		assert.Contains(t, text, musterURL+"/oauth/ns/"+gitOrgNS+"/callback")
@@ -335,20 +335,24 @@ func TestEnvtestCredentials(t *testing.T) {
 		_, err := h.typed.CoreV1().Secrets(orgNS).Create(h.ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shared-key"}, StringData: map[string]string{"token": "x"}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 		before := api.count()
-		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "reuse", "namespace": orgNS, "spec": apiKeySpec("Authorization", "shared-key")})
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "reuse", "namespace": orgNS, "spec": apiKeySpec("Authorization", "shared-key")})
 		require.False(t, isErr, text)
 		assert.Nil(t, h.result(text).Credential)
 		assert.Equal(t, before, api.count(), "nobody enters a value")
 		assert.Equal(t, "shared-key", nested(t, h.get(orgNS, "reuse"), "spec", "headersFrom").([]any)[0].(map[string]any)["valueFrom"].(map[string]any)["name"])
 
-		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", searchSecret)})
+		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", searchSecret)})
 		require.False(t, isErr, text)
 		assert.Equal(t, before, api.count())
 	})
 
 	t.Run("an update with a reference without a name enters a new key; the Secret it named stays", func(t *testing.T) {
 		args := map[string]any{"name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
-		_, isErr := h.tool("orgadmin", ToolUpdateConnector, args)
+		text, isErr := h.tool("orgadmin", ToolUpdateConnector, map[string]any{"name": "search-2", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", ""), "dryRun": true})
+		require.False(t, isErr, text)
+		require.NotNil(t, h.result(text).Credential)
+		assert.Empty(t, h.result(text).Connector.ETag, "a dry run's version is of a write that did not take place")
+		_, isErr = h.tool("orgadmin", ToolUpdateConnector, args)
 		require.True(t, isErr)
 		op := api.latest(t)
 		assert.Equal(t, client.VerbCreate, op.request.Verb)
@@ -356,7 +360,7 @@ func TestEnvtestCredentials(t *testing.T) {
 		assert.Equal(t, []client.Consumer{{Kind: "MCPServer", Name: "search-2"}}, op.request.Consumers)
 
 		name := api.save(t, "orgadmin", op.status.ID, saveOptions{})
-		text, isErr := h.tool("orgadmin", ToolUpdateConnector, args)
+		text, isErr = h.tool("orgadmin", ToolUpdateConnector, args)
 		require.False(t, isErr, text)
 		assert.Equal(t, name, h.result(text).Credential.SecretName)
 		assert.Equal(t, name, nested(t, h.get(orgNS, "search-2"), "spec", "headersFrom").([]any)[0].(map[string]any)["valueFrom"].(map[string]any)["name"])
@@ -383,7 +387,7 @@ func TestEnvtestCredentials(t *testing.T) {
 
 	t.Run("an editor who may not write Secrets is refused by the dry run, before any page opens", func(t *testing.T) {
 		before := api.count()
-		text, isErr := h.tool("orgeditor", ToolCreateConnector, map[string]any{"name": "sneaky", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")})
+		text, isErr := h.tool("orgeditor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "sneaky", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")})
 		require.True(t, isErr)
 		assert.Equal(t, "forbidden: entering the API key of header X-API-Key needs an organization admin: you may not create Secrets in namespace org-acme, so no page was opened and nothing was written", text)
 		assert.Equal(t, before, api.count())
@@ -392,7 +396,7 @@ func TestEnvtestCredentials(t *testing.T) {
 
 	t.Run("a dry run checks the Secret's write and the connector's, and opens no page", func(t *testing.T) {
 		before := api.count()
-		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "dry", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", ""), "dryRun": true})
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "dry", "namespace": orgNS, "spec": apiKeySpec("X-API-Key", ""), "dryRun": true})
 		require.False(t, isErr, text)
 		res := h.result(text)
 		require.NotNil(t, res.Credential)
@@ -403,7 +407,7 @@ func TestEnvtestCredentials(t *testing.T) {
 	})
 
 	t.Run("an encrypted file whose metadata does not match its operation is refused", func(t *testing.T) {
-		args := map[string]any{"name": "mismatch", "namespace": gitOrgNS, "spec": apiKeySpec("X-API-Key", ""), "mode": service.ModeCommit}
+		args := map[string]any{"preset": "ask-all", "name": "mismatch", "namespace": gitOrgNS, "spec": apiKeySpec("X-API-Key", ""), "mode": service.ModeCommit}
 		_, isErr := h.tool("gitadmin", ToolCreateConnector, args)
 		require.True(t, isErr)
 		op := api.latest(t)
@@ -440,14 +444,14 @@ func TestEnvtestCredentials(t *testing.T) {
 				spec[k] = v
 			}
 			require.EventuallyWithT(t, func(c *assert.CollectT) {
-				text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "identity", "namespace": orgNS, "spec": spec, "dryRun": true})
+				text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "identity", "namespace": orgNS, "spec": spec, "dryRun": true})
 				assert.True(c, isErr, text)
 				assert.Contains(c, text, "gets no identity from muster: "+field)
 			}, 30*time.Second, 200*time.Millisecond, "%s is refused in an organization namespace", field)
 		}
 		spec := plainSpec()
 		spec["auth"] = map[string]any{"type": "none", "principalAudience": "org-acme-principal"}
-		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"name": "identity", "namespace": orgNS, "spec": spec})
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "identity", "namespace": orgNS, "spec": spec})
 		require.True(t, isErr)
 		assert.Contains(t, text, "principalAudience org-acme-principal may not be sent")
 		h.assertAbsent(orgNS, "identity")
@@ -468,7 +472,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 	h := newHarness(t)
 	api := newFakeCredentialAPI(t, h)
 	args := func(name string) map[string]any {
-		return map[string]any{"name": name, "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
+		return map[string]any{"preset": "ask-all", "name": name, "namespace": orgNS, "spec": apiKeySpec("X-API-Key", "")}
 	}
 
 	t.Run("2026-07-28: an input request of the tool result; a declined one writes nothing", func(t *testing.T) {
@@ -513,7 +517,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		} {
 			t.Run(row.mode, func(t *testing.T) {
 				name := "saved-" + row.mode
-				args := map[string]any{"name": name, "namespace": row.namespace, "spec": apiKeySpec("X-API-Key", ""), "mode": row.mode}
+				args := map[string]any{"preset": "ask-all", "name": name, "namespace": row.namespace, "spec": apiKeySpec("X-API-Key", ""), "mode": row.mode}
 				response := h.rawCall(h.as(row.user), toolCall(ToolCreateConnector, args, modernMeta(true)))
 				require.Nil(t, response["error"], response)
 				result := response["result"].(map[string]any)

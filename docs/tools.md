@@ -10,6 +10,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `get_info` | read-only |
 | `list_connectors` | read-only |
 | `restart_connector` | write |
+| `set_connector_approval` | write, destructive |
 | `suspend_connector` | write, destructive |
 | `update_connector` | write, destructive |
 
@@ -18,12 +19,38 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 ```text
 Create a connector: a muster MCPServer, written as you.
 
-spec.autoStart is true when left out: muster connects the connector at once; false waits for restart_connector. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused. approval and restartRequestedAt are not written here.
+Needs preset or approval. spec.autoStart is true when left out; false waits for restart_connector. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
 ```
 
 ```json
 {
   "properties": {
+    "approval": {
+      "additionalProperties": false,
+      "description": "Explicit settings {rule, tools: {<tool>: setting}}: rule covers every tool without an entry, new ones too; not with preset",
+      "properties": {
+        "rule": {
+          "enum": [
+            "Allow",
+            "Ask",
+            "Block"
+          ],
+          "type": "string"
+        },
+        "tools": {
+          "additionalProperties": {
+            "enum": [
+              "Allow",
+              "Ask",
+              "Block"
+            ],
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "dryRun": {
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
@@ -42,6 +69,15 @@ spec.autoStart is true when left out: muster connects the connector at once; fal
     },
     "namespace": {
       "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "type": "string"
+    },
+    "preset": {
+      "description": "A preset: recommended, allow-all, ask-all; a new connector lists no tools, so only its rule is written; not with approval",
+      "enum": [
+        "recommended",
+        "allow-all",
+        "ask-all"
+      ],
       "type": "string"
     },
     "requestId": {
@@ -201,6 +237,102 @@ Ask muster to reconnect a connector (spec.restartRequestedAt).
 }
 ```
 
+## `set_connector_approval`
+
+```text
+Set a connector's approval settings (spec.approval), as you: per tool Allow, Ask or Block, and a rule for the rest.
+
+muster enforces them: Allow runs, Ask asks a person first, Block hides the tool. Pass approval, or a preset that expands, once, from tools: the connector's tools as muster's catalogue lists them. Without tools only the preset's rule is written.
+```
+
+```json
+{
+  "properties": {
+    "approval": {
+      "additionalProperties": false,
+      "description": "Explicit settings {rule, tools: {<tool>: setting}}: rule covers every tool without an entry, new ones too; not with preset",
+      "properties": {
+        "rule": {
+          "enum": [
+            "Allow",
+            "Ask",
+            "Block"
+          ],
+          "type": "string"
+        },
+        "tools": {
+          "additionalProperties": {
+            "enum": [
+              "Allow",
+              "Ask",
+              "Block"
+            ],
+            "type": "string"
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "dryRun": {
+      "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
+      "type": "boolean"
+    },
+    "ifMatch": {
+      "description": "The etag get_connector or list_connectors answered: refused (precondition_failed) when the connector changed since",
+      "type": "string"
+    },
+    "mode": {
+      "description": "apply (default): write live as you. commit: check as you, then open a pull request as you where Flux applies it from",
+      "enum": [
+        "apply",
+        "commit"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "Name of the connector (the MCPServer)",
+      "type": "string"
+    },
+    "namespace": {
+      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "type": "string"
+    },
+    "preset": {
+      "description": "A preset: recommended, allow-all, ask-all; not with approval",
+      "enum": [
+        "recommended",
+        "allow-all",
+        "ask-all"
+      ],
+      "type": "string"
+    },
+    "tools": {
+      "description": "With preset: the connector's tools from muster's catalogue, each {name, annotations}, name without muster's prefix",
+      "items": {
+        "properties": {
+          "annotations": {
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "type": "object"
+}
+```
+
 ## `suspend_connector`
 
 ```text
@@ -259,6 +391,10 @@ The approval settings, the suspension and the restart request keep their stored 
     "dryRun": {
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
+    },
+    "ifMatch": {
+      "description": "The etag get_connector or list_connectors answered: refused (precondition_failed) when the connector changed since",
+      "type": "string"
     },
     "mode": {
       "description": "apply (default): write live as you. commit: check as you, then open a pull request as you where Flux applies it from",
