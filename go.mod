@@ -7,12 +7,12 @@ require (
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/giantswarm/credential-api/client v0.6.0
 	github.com/giantswarm/gitops-commit v0.18.3
-	github.com/giantswarm/mcp-oauth v1.31.0
+	github.com/giantswarm/mcp-oauth v1.33.0
 	github.com/giantswarm/mcp-toolkit v0.20.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.2.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
-	github.com/giantswarm/muster/v5 v5.76.0-rc.2
+	github.com/giantswarm/muster/v5 v5.76.0
 	github.com/mark3labs/mcp-go v1.8.0
 	github.com/mark3labs/mcp-go/otel v0.54.0
 	github.com/spf13/cobra v1.10.2
