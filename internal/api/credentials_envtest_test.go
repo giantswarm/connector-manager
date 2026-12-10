@@ -530,7 +530,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 					require.Nil(t, response["error"], response)
 					refusal := response["result"].(map[string]any)
 					require.Equal(t, true, refusal["isError"], response)
-					assert.Equal(t, "The credential's entry was "+action+"; nothing was written. Do not retry unless the person asks to.",
+					assert.Equal(t, "The credential's entry was "+action+"; connector-manager wrote nothing (a value already saved on credential-api's page stays saved). Do not retry unless the person asks to.",
 						refusal["content"].([]any)[0].(map[string]any)["text"])
 					h.assertAbsent(row.namespace, name)
 					assert.Len(t, h.remote.PullRequests(), pullRequests, "no pull request")

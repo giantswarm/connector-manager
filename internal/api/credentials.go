@@ -82,7 +82,7 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 		// for this person, tool and arguments, so the answer is to this call's
 		// own elicitation.
 		if answer != nil && answer.Action != mcp.ElicitationResponseActionAccept {
-			return mcp.NewToolResultError(fmt.Sprintf("The credential's entry was %s; nothing was written. Do not retry unless the person asks to.", answer.Action)), nil
+			return mcp.NewToolResultError(fmt.Sprintf("The credential's entry was %s; connector-manager wrote nothing (a value already saved on credential-api's page stays saved). Do not retry unless the person asks to.", answer.Action)), nil
 		}
 		arguments, err := json.Marshal(req.GetArguments())
 		if err != nil {
