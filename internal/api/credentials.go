@@ -57,7 +57,8 @@ type credentialTools struct {
 // pass through the model. Either way the client repeats the call once the
 // value is saved, the operation is found again from the server's own
 // records, and the write lands; no notifications/elicitation/complete is
-// sent.
+// sent. A 2026-07-28 retry that answers decline or cancel ends the call
+// before fn runs: nothing is written, also when the value is saved.
 func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*service.Result, error)) mcpserver.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if value, present := req.GetArguments()[argRequestID]; present {
@@ -75,6 +76,13 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 			if answer, err = c.elicitor.Result(ctx, req, user); err != nil {
 				return nil, err
 			}
+		}
+		// A declined or cancelled page ends the call before the write, also
+		// when the person saved the value before: the requestState is sealed
+		// for this person, tool and arguments, so the answer is to this call's
+		// own elicitation.
+		if answer != nil && answer.Action != mcp.ElicitationResponseActionAccept {
+			return mcp.NewToolResultError(fmt.Sprintf("The credential's entry was %s; nothing was written. Do not retry unless the person asks to.", answer.Action)), nil
 		}
 		arguments, err := json.Marshal(req.GetArguments())
 		if err != nil {
@@ -94,9 +102,6 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 			return jsonResult(res)
 		}
 		key := credentialInputPrefix + pending.ElicitationID
-		if answer != nil && answer.Key == key && answer.Action != mcp.ElicitationResponseActionAccept {
-			return mcp.NewToolResultError(fmt.Sprintf("The credential's entry was %s; nothing was written. Do not retry unless the person asks to.", answer.Action)), nil
-		}
 		if c.elicitor == nil {
 			return errResult(errors.New("no URL elicitation is configured to open credential-api's page")), nil
 		}
