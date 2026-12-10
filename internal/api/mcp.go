@@ -162,7 +162,8 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 	), t.get)
 
 	s.AddTool(mcp.NewTool(ToolCreateConnector,
-		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.", specKinds),
+		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.",
+			"spec.autoStart is true when left out: muster connects the connector at once; false waits for restart_connector. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
 		requestIDArg(),
