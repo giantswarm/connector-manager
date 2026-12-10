@@ -108,7 +108,18 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 		if redirectURI := res.Credential.RedirectURI; redirectURI != "" {
 			message += " First register " + redirectURI + " as the client's redirect URI at the authorization server."
 		}
-		return c.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: key, Message: message, URL: pending.URL}, nil)
+		answered, err := c.elicitor.Elicit(ctx, req, user, urlelicitation.URLParams{Key: key, Message: message, URL: pending.URL}, nil)
+		if err != nil {
+			if _, required := errors.AsType[mcp.URLElicitationRequiredError](err); required {
+				return nil, err
+			}
+			// Any other error is the server's (a page URL the library
+			// refuses, a state it cannot seal), and its text can carry the
+			// page's URL: the caller gets the generic failure, the log the
+			// error.
+			return errResult(err), nil
+		}
+		return answered, nil
 	}
 }
 

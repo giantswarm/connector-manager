@@ -133,10 +133,11 @@ func init() {
 	}
 }
 
-// humaProblem is huma's refusal of a request as a problem. The REST API
-// answered every refused request 400 invalid_request before it moved to
-// huma, and still does, except a body member the route does not take, which
-// answers huma's 422; a body over the limit answers 413 request_too_large.
+// humaProblem is huma's refusal of a request as a problem: 400
+// invalid_request, except a body member the route does not take (422
+// invalid_request), a body over the limit (413 request_too_large) and a
+// failure of the server (500 internal_error). Any other status huma names
+// keeps its own, with invalid_request.
 // A refused value is left out of the message: for a missing or unexpected
 // member it is the whole request, which can carry secrets.
 func humaProblem(status int, message string, errs []error) *problem {

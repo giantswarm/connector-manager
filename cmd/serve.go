@@ -242,12 +242,21 @@ func loadOAuthSettings() (oauthconfig.Settings, error) {
 // requestState of a 2026-07-28 retry with the key mcp-oauth derives from this
 // server's own OAUTH_ENCRYPTION_KEY (or OAUTH_ENCRYPTION_KEY_FILE).
 func newElicitor(log *slog.Logger) (*api.Elicitor, error) {
+	// The server's own key is required, also where mcp-oauth's deprecated
+	// OAUTH_REQUEST_STATE_KEY would give a sealer without it.
+	encryptor, err := oauthconfig.NewEncryptorFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("OAUTH_ENCRYPTION_KEY: %w", err)
+	}
+	if encryptor == nil {
+		return nil, errors.New("--credential-api-url requires OAUTH_ENCRYPTION_KEY or OAUTH_ENCRYPTION_KEY_FILE: the key that seals the requestState of the credential page's URL elicitation")
+	}
 	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
 	if err != nil {
 		return nil, fmt.Errorf("requestState key: %w", err)
 	}
 	if sealer == nil {
-		return nil, errors.New("--credential-api-url requires OAUTH_ENCRYPTION_KEY or OAUTH_ENCRYPTION_KEY_FILE: the key that seals the requestState of the credential page's URL elicitation")
+		return nil, errors.New("OAUTH_ENCRYPTION_KEY gives no requestState key")
 	}
 	return mcpgo.New(sealer, mcpgo.WithExpired(func(err error) bool { return errors.Is(err, requeststate.ErrExpired) }), mcpgo.WithLogger(log))
 }

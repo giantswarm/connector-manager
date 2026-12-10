@@ -55,7 +55,7 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	config.Info.Description = apiDescription
 	config.Servers = []*huma.Server{{URL: "/"}}
 	config.Components.Schemas = huma.NewMapRegistry("#/components/schemas/", schemaName)
-	api := humago.New(mux, config)
+	api := humago.New(jsonBodies{mux}, config)
 	api.OpenAPI().AddOperation(&huma.Operation{
 		OperationID: "getOpenAPI", Method: http.MethodGet, Path: Prefix + "/openapi.yaml", Summary: "This document",
 		Responses: map[string]*huma.Response{"200": {Description: "The OpenAPI document", Content: map[string]*huma.MediaType{"application/yaml": {}}}},
@@ -79,6 +79,20 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	huma.Register(api, operation(http.MethodPost, "restartConnector", ToolRestartConnector, "/connectors/{name}/restart",
 		"Ask muster to reconnect a connector (spec.restartRequestedAt)", ""), h.restart)
 	return api
+}
+
+// jsonBodies is the mux the operations register on: it reads every request
+// body as JSON, whatever its Content-Type, so a body sent as curl -d sends it
+// (application/x-www-form-urlencoded) is read as the API has always read it,
+// not refused 415 for a type huma has no format for.
+type jsonBodies struct{ *http.ServeMux }
+
+func (m jsonBodies) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	m.ServeMux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		r = r.Clone(r.Context())
+		r.Header.Del("Content-Type")
+		handler(w, r)
+	})
 }
 
 // schemaName names the document's schemas after their Go types; a commit's

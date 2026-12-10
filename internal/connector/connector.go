@@ -59,16 +59,6 @@ type Connector struct {
 	ManagedInGit string `json:"managedInGit,omitempty"`
 }
 
-// DecodeSpec reads a spec from JSON: an object, whose fields the API server
-// checks.
-func DecodeSpec(raw []byte) (Spec, error) {
-	var spec Spec
-	if err := json.Unmarshal(raw, &spec); err != nil || spec == nil {
-		return nil, fmt.Errorf("%w: spec must be a JSON object (a muster MCPServer spec)", apperr.ErrInvalid)
-	}
-	return spec, nil
-}
-
 // FromObject is the connector an MCPServer object holds, header values
 // hidden.
 func FromObject(obj *unstructured.Unstructured) *Connector {

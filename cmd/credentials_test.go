@@ -39,8 +39,15 @@ func TestNewElicitorNeedsTheServersKey(t *testing.T) {
 	_, err = newElicitor(log)
 	require.ErrorContains(t, err, "OAUTH_ENCRYPTION_KEY")
 
+	// mcp-oauth's deprecated requestState key alone is not the server's key.
 	key, err := security.GenerateKey()
 	require.NoError(t, err)
+	t.Setenv("OAUTH_ENCRYPTION_KEY", "")
+	t.Setenv("OAUTH_REQUEST_STATE_KEY", hex.EncodeToString(key))
+	_, err = newElicitor(log)
+	require.ErrorContains(t, err, "OAUTH_ENCRYPTION_KEY")
+	t.Setenv("OAUTH_REQUEST_STATE_KEY", "")
+
 	t.Setenv("OAUTH_ENCRYPTION_KEY", hex.EncodeToString(key))
 	elicitor, err := newElicitor(log)
 	require.NoError(t, err)
