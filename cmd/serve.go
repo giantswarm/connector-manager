@@ -15,9 +15,11 @@ import (
 
 	credentialclient "github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
+	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
+	"github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/spf13/cobra"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -183,7 +185,15 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if toolTimeout == 0 {
 		toolTimeout = -1
 	}
-	mcpSrv := api.NewMCPServer(svc, build, api.WithToolPolicy(toolpolicy.Options{Timeout: toolTimeout, MaxResultBytes: o.maxResponseBytes, Logger: log, User: validatedUser}))
+	mcpOptions := []api.Option{api.WithToolPolicy(toolpolicy.Options{Timeout: toolTimeout, MaxResultBytes: o.maxResponseBytes, Logger: log, User: validatedUser})}
+	if o.credentialAPIURL != "" {
+		elicitor, err := newElicitor(log)
+		if err != nil {
+			return err
+		}
+		mcpOptions = append(mcpOptions, api.WithElicitor(elicitor))
+	}
+	mcpSrv := api.NewMCPServer(svc, build, mcpOptions...)
 	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, Build: build, ShutdownContext: budget.WorkContext}
 	if o.oauthEnabled {
 		cfg.OAuth = &server.OAuthConfig{Settings: oauthSettings}
@@ -226,6 +236,29 @@ func loadOAuthSettings() (oauthconfig.Settings, error) {
 		return oauthconfig.Settings{}, errors.New("OAUTH_PROVIDER=github is not supported: use dex or google, which issue OpenID Connect ID tokens")
 	}
 	return settings, nil
+}
+
+// newElicitor asks callers to open credential-api's page, sealing the
+// requestState of a 2026-07-28 retry with the key mcp-oauth derives from this
+// server's own OAUTH_ENCRYPTION_KEY (or OAUTH_ENCRYPTION_KEY_FILE).
+func newElicitor(log *slog.Logger) (*api.Elicitor, error) {
+	// The server's own key is required, also where mcp-oauth's deprecated
+	// OAUTH_REQUEST_STATE_KEY would give a sealer without it.
+	encryptor, err := oauthconfig.NewEncryptorFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("OAUTH_ENCRYPTION_KEY: %w", err)
+	}
+	if encryptor == nil {
+		return nil, errors.New("--credential-api-url requires OAUTH_ENCRYPTION_KEY or OAUTH_ENCRYPTION_KEY_FILE: the key that seals the requestState of the credential page's URL elicitation")
+	}
+	sealer, err := oauthconfig.NewRequestStateSealerFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("requestState key: %w", err)
+	}
+	if sealer == nil {
+		return nil, errors.New("OAUTH_ENCRYPTION_KEY gives no requestState key")
+	}
+	return mcpgo.New(sealer, mcpgo.WithExpired(func(err error) bool { return errors.Is(err, requeststate.ErrExpired) }), mcpgo.WithLogger(log))
 }
 
 func (o *serveOptions) gitHubExchangeConfig() server.GitHubExchangeConfig {

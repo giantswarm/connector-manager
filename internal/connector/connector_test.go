@@ -63,8 +63,8 @@ func roundTrip(t *testing.T, spec Spec) Spec {
 	t.Helper()
 	raw, err := json.Marshal(spec)
 	require.NoError(t, err)
-	out, err := DecodeSpec(raw)
-	require.NoError(t, err)
+	var out Spec
+	require.NoError(t, json.Unmarshal(raw, &out))
 	return out
 }
 

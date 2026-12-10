@@ -8,6 +8,12 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 
 * <https://github.com/giantswarm/connector-manager>
 
+## Requirements
+
+| Repository | Name | Version |
+|------------|------|---------|
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.6.0 |
+
 ## Values
 
 | Key | Type | Default | Description |
@@ -24,19 +30,15 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | mcp.path | string | `"/mcp"` | Path of the MCP endpoint. |
 | namespaces.default | string | `""` | muster's namespace, where a call that names no namespace acts and where the registration goes. Empty is the release namespace. |
 | namespaces.selector | string | `nil` | muster's `mcpServerNamespaceSelector`: the other namespaces whose connectors muster serves, as a label selector (matchLabels, matchExpressions). null: none (organizations off); `{}`: every namespace. Keep it equal to muster's, or the two disagree on what is served. |
-| oauth.enabled | bool | `true` | Require the person's ID token on both listeners and act as the person at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only. |
-| oauth.issuer | string | `""` | Public base URL of this server (`OAUTH_ISSUER`); empty derives `https://<fullname>.<global.domain>`. |
-| oauth.idp.issuer | string | `""` | Issuer of the OpenID Provider people sign in with (Dex); empty is `global.identity.issuerUrl`. |
-| oauth.idp.audiences | list | `[]` | Audiences of the ID tokens accepted besides `muster.mcpServer.auth.requiredAudiences`; empty is `global.identity.clientId`, the portal's client. |
-| oauth.idp.caSecret.name | string | `""` | Secret with the CA bundle of a provider with a private certificate. |
-| oauth.idp.caSecret.key | string | `"ca.crt"` |  |
+| oauth | object | `{"authorizationServer":{"enabled":false},"enabled":true,"encryptionKey":{"secretKeyRef":{"key":"encryption-key","name":""}},"resourceServer":{"authorizationServers":[],"requireResourceAccessTokens":false}}` | mcp-oauth's settings in helm-mcp-lib's layout (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`, `oauth.encryptionKey`; see helm-mcp-lib's `oauth` schema), rendered into the `OAUTH_*` environment by the library. connector-manager is a resource server only: it requires the person's ID token on both listeners, validates it against the OpenID Provider's keys and presents it at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only. The schema is the library's `oauth` schema at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal. |
+| helm-mcp-lib | object | `{}` | The key Helm adds for the helm-mcp-lib dependency; the library reads the chart's own values, not this. |
 | github.apiURL | string | `"https://api.github.com"` | GitHub REST API base URL for commit mode. |
 | github.tokenExchange.tokenEndpoint | string | `""` | RFC 8693 endpoint of muster's token broker that releases the person's GitHub App user access token. Empty: commit mode is off. |
 | github.tokenExchange.audience | string | `""` | The provider App (muster's name) whose grant the broker releases. |
 | github.tokenExchange.clientID | string | `""` | The exchange client's ID; empty reads `client-id` of existingSecret. |
 | github.tokenExchange.existingSecret | string | `""` | Secret with the exchange client's `client-secret` (and `client-id`). |
 | github.tokenExchange.caSecretName | string | `""` | Secret with a CA bundle (`ca.crt`) for the broker. |
-| credentials.apiURL | string | `""` | Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled`, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in. |
+| credentials.apiURL | string | `""` | Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled` with `oauth.encryptionKey`, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in. |
 | credentials.audience | string | `"credential-api"` | Audience of the projected ServiceAccount token connector-manager sends to credential-api: credential-api's `audience`. |
 | credentials.expirationSeconds | int | `3600` | Lifetime of that token, in seconds; the kubelet renews it before it expires. |
 | muster.url | string | `""` | muster's public URL (its `oauth.mcpClient.publicUrl`): the redirect URI an OAuth client registers starts with it. Empty: answers name no redirect URI. |
@@ -48,7 +50,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | muster.mcpServer.displayName | string | `"Connectors"` | `ui.giantswarm.io/display-name` of the registration. |
 | muster.mcpServer.labels | object | `{}` | Further labels of the registration. |
 | muster.mcpServer.auth.forwardToken | bool | `true` | muster forwards the session's ID token, which connector-manager presents at the Kubernetes API. |
-| muster.mcpServer.auth.requiredAudiences | list | `[]` | Audiences muster requests at login for the Kubernetes API server; empty is `global.identity.kubernetes.audiences`. |
+| muster.mcpServer.auth.requiredAudiences | list | `[]` | Audiences muster requests at login for the Kubernetes API server; empty is `global.identity.kubernetes.audiences`. The trusted issuer must accept each: an audience the derived one does not accept fails the render until `oauth.resourceServer.trustedIssuers` lists it. |
 | muster.mcpServer.approval | object | `{"rule":"Ask","tools":{"create_connector":"Ask","delete_connector":"Ask","get_connector":"Allow","get_info":"Allow","list_connectors":"Allow","restart_connector":"Ask","suspend_connector":"Ask","update_connector":"Ask"}}` | The registration's tool approval (`spec.approval`). Every tool is listed: reads Allow, writes Ask, since a write can point muster's traffic somewhere else. `null` renders none. |
 | rbac.create | bool | `true` | The ServiceAccount's ClusterRole: read namespaces and Flux Kustomizations and GitRepositories. Nothing else: no connector, no Secret. |
 | serviceAccount.create | bool | `true` |  |
@@ -62,8 +64,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | httpRoute.enabled | bool | `false` | Expose the REST API (`/api/v1` only) through a Gateway API HTTPRoute. The MCP endpoint is never exposed. |
 | httpRoute.parentRefs | list | `[]` |  |
 | httpRoute.hostnames | list | `[]` |  |
-| podSecurityContext.runAsNonRoot | bool | `true` |  |
-| podSecurityContext.seccompProfile.type | string | `"RuntimeDefault"` |  |
+| podSecurityContext | object | `{"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}` | The pod's securityContext over helm-mcp-lib's defaults, whose fsGroup lets the server read the 0440 files of the `oauth` volume. |
 | securityContext.readOnlyRootFilesystem | bool | `true` |  |
 | securityContext.allowPrivilegeEscalation | bool | `false` |  |
 | securityContext.runAsNonRoot | bool | `true` |  |

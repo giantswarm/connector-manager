@@ -1,4 +1,12 @@
+{{- include "connector-manager.trimIssuers" . }}
 {{- $githubExchange := include "connector-manager.githubTokenExchange" . }}
+{{- include "connector-manager.oauthCheck" . }}
+{{- /*
+mcp-oauth's OAUTH_* environment and its files (the OpenID Provider's CA, this
+server's own key) are helm-mcp-lib's, from .Values.oauth.
+*/}}
+{{- $oauthMounts := include "helm-mcp-lib.oauth.volumeMounts" . | fromYamlArray }}
+{{- $oauthVolumes := include "helm-mcp-lib.oauth.volumes" . | fromYamlArray }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,7 +28,7 @@ spec:
       {{- /* The ServiceAccount reads namespaces and Flux objects. */}}
       automountServiceAccountToken: true
       securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- include "helm-mcp-lib.podSecurityContext" . | nindent 8 }}
       containers:
         - name: {{ .Chart.Name }}
           image: "{{ .Values.registry.domain }}/{{ .Values.image.name }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -75,21 +83,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            {{- if .Values.oauth.enabled }}
             {{- /*
             mcp-oauth as a resource server only: muster forwards the person's
             ID token and the portal sends it; both are validated against the
             OpenID Provider's keys, and the token is what the Kubernetes API
             sees. connector-manager runs no authorization server of its own.
             */}}
-            - name: OAUTH_ISSUER
-              value: {{ include "connector-manager.oauthIssuer" . | quote }}
-            - name: OAUTH_ENABLE_AUTHORIZATION_SERVER
-              value: "false"
-            - name: OAUTH_AUTHORIZATION_SERVERS
-              value: {{ include "connector-manager.idpIssuer" . | quote }}
-            - name: OAUTH_TRUSTED_ISSUERS
-              value: {{ include "connector-manager.trustedIssuers" . | quote }}
+            {{- with include "helm-mcp-lib.oauth.env" . | fromYamlArray }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
           ports:
             - name: http
@@ -108,12 +109,10 @@ spec:
               port: http
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.oauth.idp.caSecret.name $githubExchange .Values.credentials.apiURL }}
+          {{- if or $oauthMounts $githubExchange .Values.credentials.apiURL }}
           volumeMounts:
-            {{- if .Values.oauth.idp.caSecret.name }}
-            - name: idp-ca
-              mountPath: /etc/connector-manager/idp-ca
-              readOnly: true
+            {{- with $oauthMounts }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
             {{- if $githubExchange }}
             - name: github-token-exchange
@@ -131,12 +130,10 @@ spec:
               readOnly: true
             {{- end }}
           {{- end }}
-      {{- if or .Values.oauth.idp.caSecret.name $githubExchange .Values.credentials.apiURL }}
+      {{- if or $oauthVolumes $githubExchange .Values.credentials.apiURL }}
       volumes:
-        {{- with .Values.oauth.idp.caSecret.name }}
-        - name: idp-ca
-          secret:
-            secretName: {{ . }}
+        {{- with $oauthVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
         {{- if $githubExchange }}
         - name: github-token-exchange

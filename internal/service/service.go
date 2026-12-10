@@ -24,12 +24,12 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
-	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apiserver/pkg/authorization/authorizer"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/connector"
@@ -573,13 +573,16 @@ func (s *Service) authorize(ctx context.Context, namespace, name string, verbs .
 // review asks the API server whether the caller may use verb on connectors in
 // namespace.
 func (s *Service) review(ctx context.Context, caller *kube.Clients, namespace, name, verb string) (bool, error) {
-	allowed, err := toolkitk8s.ReviewAccess(ctx, caller.Clientset, authorizationv1.ResourceAttributes{
-		Namespace: namespace, Verb: verb, Group: connector.GVR.Group, Resource: connector.GVR.Resource, Name: name,
+	err := toolkitk8s.RequireAllowed(ctx, caller.Authorizer(), authorizer.AttributesRecord{
+		Namespace: namespace, Verb: verb, APIGroup: connector.GVR.Group, Resource: connector.GVR.Resource, Name: name, ResourceRequest: true,
 	})
+	if apierrors.IsForbidden(err) {
+		return false, nil
+	}
 	if err != nil {
 		return false, kubeError(err, "review your access")
 	}
-	return allowed, nil
+	return true, nil
 }
 
 // served refuses a namespace muster does not serve, or that does not exist.

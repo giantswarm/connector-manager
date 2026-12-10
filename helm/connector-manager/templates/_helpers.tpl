@@ -65,61 +65,60 @@ The platform identity contract (global.identity), an empty dict when absent.
 {{- end -}}
 
 {{/*
-The OpenID Provider people sign in with: oauth.idp.issuer, else
-global.identity.issuerUrl.
+Removes a trailing slash from the OpenID Provider's issuer, in place, where
+it is set (global.identity.issuerUrl, oauth.authorizationServer.openIDProvider.issuer),
+as the chart always has: the trusted issuer helm-mcp-lib derives from it is
+compared with a token's iss as written. Runs before the library's oauth
+templates read them. Emits nothing.
 */}}
-{{- define "connector-manager.idpIssuer" -}}
-{{- $g := include "connector-manager.globalIdentity" . | fromJson -}}
-{{- .Values.oauth.idp.issuer | default (dig "issuerUrl" "" $g) | trimSuffix "/" -}}
+{{- define "connector-manager.trimIssuers" -}}
+{{- $identity := dig "identity" nil (.Values.global | default dict) -}}
+{{- if and (kindIs "map" $identity) $identity.issuerUrl -}}
+{{- $_ := set $identity "issuerUrl" (trimSuffix "/" (toString $identity.issuerUrl)) -}}
+{{- end -}}
+{{- $openIDProvider := dig "authorizationServer" "openIDProvider" nil (.Values.oauth | default dict) -}}
+{{- if and (kindIs "map" $openIDProvider) $openIDProvider.issuer -}}
+{{- $_ := set $openIDProvider "issuer" (trimSuffix "/" (toString $openIDProvider.issuer)) -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
-The audiences, as JSON, of the ID tokens accepted: those muster requests at
-login for the Kubernetes API (muster.mcpServer.auth.requiredAudiences, else
-global.identity.kubernetes.audiences) and oauth.idp.audiences, which the
-portal's token carries.
+The audiences, as JSON, muster requests at login for the Kubernetes API
+(muster.mcpServer.auth.requiredAudiences, else
+global.identity.kubernetes.audiences): the ID token muster forwards carries
+them.
 */}}
 {{- define "connector-manager.requiredAudiences" -}}
 {{- $g := include "connector-manager.globalIdentity" . | fromJson -}}
 {{- .Values.muster.mcpServer.auth.requiredAudiences | default (dig "kubernetes" "audiences" list $g) | toJson -}}
 {{- end -}}
 
-{{- define "connector-manager.audiences" -}}
+{{/*
+Refuses an OAuth configuration helm-mcp-lib renders but connector-manager
+cannot serve: credentials.apiURL without this server's own key, which seals
+the requestState of the credential page's URL elicitation; and, while the
+trusted issuer is derived (no oauth.resourceServer.trustedIssuers), a
+required audience it does not accept, since muster's forwarded ID tokens
+carry the required audiences. The derived issuer accepts the OpenID
+Provider's client ID (oauth.authorizationServer.openIDProvider.client.id,
+else global.identity.clientId) and global.identity.kubernetes.audiences.
+*/}}
+{{- define "connector-manager.oauthCheck" -}}
+{{- if .Values.oauth.enabled -}}
+{{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
+{{- if and .Values.credentials.apiURL (not $oauth.encryptionKey.secretKeyRef.name) -}}
+{{- fail "credentials.apiURL requires oauth.encryptionKey.secretKeyRef.name: the Secret with this server's own key, which seals the requestState of the credential page's URL elicitation" -}}
+{{- end -}}
+{{- if not $oauth.resourceServer.trustedIssuers -}}
 {{- $g := include "connector-manager.globalIdentity" . | fromJson -}}
-{{- $out := list -}}
-{{- range concat (.Values.oauth.idp.audiences | default (list (dig "clientId" "" $g))) (include "connector-manager.requiredAudiences" . | fromJsonArray) -}}
-{{- if and . (not (has . $out)) }}{{ $out = append $out . }}{{ end -}}
+{{- $accepted := concat (list ($oauth.authorizationServer.openIDProvider.client.id | default (dig "clientId" "" $g))) (dig "kubernetes" "audiences" list $g) -}}
+{{- range include "connector-manager.requiredAudiences" . | fromJsonArray -}}
+{{- if not (has . $accepted) -}}
+{{- fail (printf "muster.mcpServer.auth.requiredAudiences names %s, which the trusted issuer derived from oauth.authorizationServer.openIDProvider does not accept (it accepts %s): list the OpenID Provider in oauth.resourceServer.trustedIssuers with every audience" . (toJson $accepted)) -}}
 {{- end -}}
-{{- $out | toJson -}}
 {{- end -}}
-
-{{/*
-mcp-oauth's trusted issuer (OAUTH_TRUSTED_ISSUERS), as JSON: the OpenID
-Provider's ID tokens for the audiences above, whose bearer is the person's ID
-token connector-manager presents at the Kubernetes API (openIDProvider).
-*/}}
-{{- define "connector-manager.trustedIssuers" -}}
-{{- $issuer := required "oauth.idp.issuer (or global.identity.issuerUrl) is required with oauth.enabled" (include "connector-manager.idpIssuer" .) -}}
-{{- $audiences := include "connector-manager.audiences" . | fromJsonArray -}}
-{{- if not $audiences -}}
-{{- fail "oauth.idp.audiences (or global.identity.clientId, or muster.mcpServer.auth.requiredAudiences) is required with oauth.enabled" -}}
 {{- end -}}
-{{- $entry := dict "issuer" $issuer "jwksURI" (printf "%s/keys" $issuer) "audiences" $audiences "acceptedTypHeaders" (list "" "JWT") "openIDProvider" true "allowPrivateIPJWKSHosts" (list (urlParse $issuer).hostname) -}}
-{{- if .Values.oauth.idp.caSecret.name -}}
-{{- $_ := set $entry "caFile" (printf "/etc/connector-manager/idp-ca/%s" .Values.oauth.idp.caSecret.key) -}}
 {{- end -}}
-{{- list $entry | toJson -}}
-{{- end -}}
-
-{{/*
-The public base URL of this server (OAUTH_ISSUER): oauth.issuer, else
-https://<fullname>.<global.domain>.
-*/}}
-{{- define "connector-manager.oauthIssuer" -}}
-{{- $domain := dig "domain" "" (.Values.global | default dict) -}}
-{{- $derived := "" -}}
-{{- if $domain }}{{ $derived = printf "https://%s.%s" (include "connector-manager.fullname" .) $domain }}{{ end -}}
-{{- required "oauth.issuer (or global.domain) is required with oauth.enabled" (.Values.oauth.issuer | default $derived) -}}
 {{- end -}}
 
 {{/*

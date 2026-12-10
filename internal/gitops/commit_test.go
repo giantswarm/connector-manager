@@ -52,7 +52,7 @@ func TestCommitKeepsAParentThatListsTheDirectoryUnderBases(t *testing.T) {
 		directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
 		existingFile:  []byte(existingContent),
 	})
-	committer := newCommitter(t, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	committer := newCommitter(t, func(string) (gitops.Remote, error) { return remote, nil })
 
 	res, err := committer.Commit(t.Context(), gitops.Request{
 		Namespace: namespace, Write: mcpServer("docs"),
@@ -83,7 +83,7 @@ func TestCommitListsTheDirectoryInAParentKustomizationYml(t *testing.T) {
 		parentYml:             []byte("resources:\n  - other.yaml\n"),
 		"platform/other.yaml": []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n  namespace: agent-platform\n"),
 	})
-	committer := newCommitter(t, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	committer := newCommitter(t, func(string) (gitops.Remote, error) { return remote, nil })
 
 	res, err := committer.Commit(t.Context(), gitops.Request{
 		Namespace: namespace, Write: mcpServer("docs"),
@@ -115,7 +115,7 @@ func TestCommitOfARemovalWhoseFileWentBeforeThePlanChangesNothing(t *testing.T) 
 		directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
 		existingFile:  []byte(existingContent),
 	})
-	vanishing := &vanishingFile{FakeRemote: gitops.FakeRemote{Remote: remote}, path: existingFile}
+	vanishing := &vanishingFile{Remote: remote, path: existingFile}
 	committer := newCommitter(t, func(string) (gitops.Remote, error) { return vanishing, nil })
 
 	res, err := committer.Commit(t.Context(), gitops.Request{
@@ -139,7 +139,7 @@ func TestCommitOfAFileAddedOnTheBaseMeanwhileIsAConflict(t *testing.T) {
 	})
 	docsFile := "platform/connector-manager/agent-platform.docs.yaml"
 	meanwhile := []byte("added by another writer\n")
-	racing := &addedMeanwhile{FakeRemote: gitops.FakeRemote{Remote: remote}, path: docsFile, content: meanwhile}
+	racing := &addedMeanwhile{Remote: remote, path: docsFile, content: meanwhile}
 	committer := newCommitter(t, func(string) (gitops.Remote, error) { return racing, nil })
 
 	_, err := committer.Commit(t.Context(), gitops.Request{
@@ -165,7 +165,7 @@ func TestCommitIntoADirectoryWithTwoKustomizationFilesIsAConflict(t *testing.T) 
 		directoryFile:                []byte("resources:\n  - agent-platform.existing.yaml\n"),
 		existingFile:                 []byte(existingContent),
 	})
-	committer := newCommitter(t, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	committer := newCommitter(t, func(string) (gitops.Remote, error) { return remote, nil })
 
 	for _, dryRun := range []bool{true, false} {
 		_, err := committer.Commit(t.Context(), gitops.Request{
@@ -183,7 +183,7 @@ func TestCommitIntoADirectoryWithTwoKustomizationFilesIsAConflict(t *testing.T) 
 // addedMeanwhile is a remote on whose base a file lands at path when the
 // base's head is first read: after the plan, before the pull request.
 type addedMeanwhile struct {
-	gitops.FakeRemote
+	*forgetest.Remote
 	path    string
 	content []byte
 	landed  bool
@@ -196,13 +196,13 @@ func (a *addedMeanwhile) Head(ctx context.Context, repo forge.Repository, branch
 			return "", err
 		}
 	}
-	return a.FakeRemote.Head(ctx, repo, branch)
+	return a.Remote.Head(ctx, repo, branch)
 }
 
 // vanishingFile is a remote whose file at path is read once, then is gone: a
 // commit removed it from the base between two reads.
 type vanishingFile struct {
-	gitops.FakeRemote
+	*forgetest.Remote
 	path  string
 	reads int
 }
@@ -214,13 +214,31 @@ func (v *vanishingFile) ReadFile(ctx context.Context, repo forge.Repository, ref
 			return nil, forge.ErrFileNotFound
 		}
 	}
-	return v.FakeRemote.ReadFile(ctx, repo, ref, path)
+	return v.Remote.ReadFile(ctx, repo, ref, path)
 }
 
 func seededRemote(files map[string][]byte) *forgetest.Remote {
 	remote := forgetest.NewRemote()
 	remote.AddBranch(labGitops, "main", files)
 	return remote
+}
+
+// TestCommitToARepositoryTheAppDoesNotReachIsRefused: GitHub answers 404 for
+// a repository the person's App grant cannot read, so the commit is refused
+// as repository_unavailable, naming the repository and the App to install,
+// before any pull request is opened.
+func TestCommitToARepositoryTheAppDoesNotReachIsRefused(t *testing.T) {
+	remote := seededRemote(map[string][]byte{parentFile: []byte("resources:\n  - connector-manager\n")})
+	remote.UnreadableRepositories = []forge.Repository{labGitops}
+	committer := newCommitter(t, func(string) (gitops.Remote, error) { return remote, nil })
+
+	_, err := committer.Commit(t.Context(), gitops.Request{
+		Namespace: namespace, Write: mcpServer("docs"),
+		Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector",
+	})
+	require.ErrorIs(t, err, gitops.ErrRepositoryUnavailable)
+	assert.Contains(t, err.Error(), "the GitHub App you granted in muster as github-app does not reach giantswarm/lab-gitops")
+	assert.Empty(t, remote.PullRequests())
 }
 
 // TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused:
@@ -290,7 +308,7 @@ func TestCommitIntoAKustomizationThatSubstitutesNothingFromConfigMapsOrSecretsOp
 				directoryFile: []byte("resources:\n  - agent-platform.existing.yaml\n"),
 				existingFile:  []byte(existingContent),
 			})
-			committer := committerOn(fluxCluster(postBuild), func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+			committer := committerOn(fluxCluster(postBuild), func(string) (gitops.Remote, error) { return remote, nil })
 
 			res, err := committer.Commit(t.Context(), gitops.Request{
 				Namespace: namespace, Write: mcpServer("docs"),
@@ -312,7 +330,7 @@ func TestCommitOfARemovalFromAKustomizationThatSubstitutesFromOpensThePullReques
 		existingFile:  []byte(existingContent),
 	})
 	dyn := fluxCluster(map[string]any{"substituteFrom": []any{map[string]any{"kind": "Secret", "name": "cluster-values"}}})
-	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return remote, nil })
 
 	res, err := committer.Commit(t.Context(), gitops.Request{
 		Namespace: namespace, Remove: mcpServer("existing"), Applied: appliedExisting(t, dyn),
@@ -367,7 +385,7 @@ func TestCommitToAGitRepositoryWhoseRefNameIsABranchOpensThePullRequestOnThatBra
 		existingFile:  []byte(existingContent),
 	})
 	dyn := fluxClusterAt(map[string]any{"name": "refs/heads/main"}, nil)
-	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return remote, nil })
 
 	res, err := committer.Commit(t.Context(), gitops.Request{
 		Namespace: namespace, Write: mcpServer("docs"),
@@ -395,7 +413,7 @@ func TestCommitOfAChangeStartsAtTheCommitInGitRead(t *testing.T) {
 		existingFile: []byte("# kept by hand\n---\n" + existingContent),
 	})
 	dyn := fluxCluster(nil)
-	racing := &changedAtBranch{FakeRemote: gitops.FakeRemote{Remote: remote}, path: existingFile, content: movedURL}
+	racing := &changedAtBranch{Remote: remote, path: existingFile, content: movedURL}
 	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return racing, nil })
 	req := suspendExisting(t, dyn)
 
@@ -428,7 +446,7 @@ func TestCommitOfAChangeAfterTheBaseMovedIsAConflict(t *testing.T) {
 		existingFile:  []byte(existingContent),
 	})
 	dyn := fluxCluster(nil)
-	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return gitops.FakeRemote{Remote: remote}, nil })
+	committer := committerOn(dyn, func(string) (gitops.Remote, error) { return remote, nil })
 	suspend := func(req gitops.Request) gitops.Request {
 		t.Helper()
 		inGit, revision, err := committer.InGit(t.Context(), req)
@@ -465,7 +483,7 @@ func suspendExisting(t *testing.T, dyn dynamic.Interface) gitops.Request {
 // changedAtBranch is a remote whose base gets content at path when the pull
 // request's branch is created: after every read of the plan.
 type changedAtBranch struct {
-	gitops.FakeRemote
+	*forgetest.Remote
 	path    string
 	content []byte
 	landed  bool
@@ -478,7 +496,7 @@ func (c *changedAtBranch) CreateBranch(ctx context.Context, repo forge.Repositor
 			return err
 		}
 	}
-	return c.FakeRemote.CreateBranch(ctx, repo, branch, base)
+	return c.Remote.CreateBranch(ctx, repo, branch, base)
 }
 
 // newCommitter is a Committer on the cluster objects that make flux-system/flux

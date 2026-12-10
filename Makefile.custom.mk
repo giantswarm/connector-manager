@@ -20,6 +20,10 @@ test-envtest: ## Run the tests against a real kube-apiserver (downloads one with
 tools-doc: ## Regenerate docs/tools.md from the registered tools (TestToolsDocIsCurrent keeps it current).
 	TOOLS_DOC_UPDATE=1 go test -count=1 -run TestToolsDocIsCurrent ./internal/api
 
+.PHONY: openapi
+openapi: ## Regenerate api/openapi.yaml from the REST operations (TestOpenAPIDocumentIsCurrent keeps it current).
+	OPENAPI_UPDATE=1 go test -count=1 -run TestOpenAPIDocumentIsCurrent ./internal/api
+
 ##@ Helm
 
 .PHONY: helm-lint
