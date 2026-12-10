@@ -42,8 +42,10 @@ func TestRefusePlainCredentials(t *testing.T) {
 func stored() *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"spec": map[string]any{
-			"type": "streamable-http", "url": "https://old.example.com/mcp", "timeout": int64(30),
+			"type": "streamable-http", "url": "https://old.example.com/mcp", "timeout": int64(30), "description": "Ops tools",
 			"headers":            map[string]any{"X-Muster-Toolset": "ops", "X-Tenant": "acme"},
+			"headersFrom":        []any{map[string]any{"name": "X-Api-Key", "valueFrom": map[string]any{"type": "Secret", "name": "ops-key", "key": "token"}}},
+			"auth":               map[string]any{"type": "oauth", "authorizationServer": map[string]any{"issuer": "https://auth.example.com"}},
 			"requestMeta":        map[string]any{"AWS_REGION": "eu-west-1"},
 			"approval":           map[string]any{"rule": "Ask"},
 			"suspended":          true,
@@ -68,17 +70,17 @@ func roundTrip(t *testing.T, spec Spec) Spec {
 	return out
 }
 
-// TestReplaceRoundTripsAGet: what get answers, edited and sent back as an
+// TestMergeRoundTripsAGet: what get answers, edited and sent back as an
 // update, keeps the hidden header values, the fields other tools own, and
 // every field the stored spec has, those muster's Go types lack included.
-func TestReplaceRoundTripsAGet(t *testing.T) {
+func TestMergeRoundTripsAGet(t *testing.T) {
 	read := FromObject(stored())
 	require.Equal(t, Hidden, read.Spec["headers"].(map[string]any)["X-Tenant"])
 	sent := roundTrip(t, read.Spec)
 	sent["url"] = "https://new.example.com/mcp"
 	sent["headers"].(map[string]any)["X-Tenant"] = "globex"
 
-	out, kept, err := Replace(stored(), sent)
+	out, kept, err := Merge(stored(), sent)
 	require.NoError(t, err)
 	spec := out.Object["spec"].(map[string]any)
 	assert.Equal(t, "https://new.example.com/mcp", spec["url"])
@@ -94,16 +96,82 @@ func TestReplaceRoundTripsAGet(t *testing.T) {
 	assert.Equal(t, "7", out.GetResourceVersion(), "the update is made against the version read")
 }
 
-func TestReplaceRefusesAChangeOfWhatOtherToolsOwn(t *testing.T) {
+func TestMergeRefusesAChangeOfWhatOtherToolsOwn(t *testing.T) {
 	resumed := stored()
 	unstructured.RemoveNestedField(resumed.Object, "spec", "suspended")
-	_, _, err := Replace(resumed, Spec{"type": "streamable-http", "url": "https://x.example.com", "suspended": true})
+	_, _, err := Merge(resumed, Spec{"type": "streamable-http", "url": "https://x.example.com", "suspended": true})
 	require.ErrorIs(t, err, apperr.ErrInvalid)
 	assert.Contains(t, err.Error(), "suspend_connector")
 
-	_, _, err = Replace(stored(), Spec{"type": "streamable-http", "url": "https://x.example.com", "approval": map[string]any{"rule": "Allow"}})
+	_, _, err = Merge(stored(), Spec{"type": "streamable-http", "url": "https://x.example.com", "approval": map[string]any{"rule": "Allow"}})
 	require.ErrorIs(t, err, apperr.ErrInvalid)
 
-	_, _, err = Replace(stored(), Spec{"type": "streamable-http", "url": "https://x.example.com", "headers": map[string]any{"X-Unknown": Hidden}})
+	_, _, err = Merge(stored(), Spec{"type": "streamable-http", "url": "https://x.example.com", "headers": map[string]any{"X-Unknown": Hidden}})
 	require.ErrorIs(t, err, apperr.ErrInvalid, "a hidden value of a header the connector does not store")
+
+	for _, field := range []string{"approval", "suspended", "restartRequestedAt"} {
+		_, _, err = Merge(stored(), Spec{field: nil})
+		require.ErrorIs(t, err, apperr.ErrInvalid, "null does not remove %s", field)
+		assert.Contains(t, err.Error(), ownedElsewhere[field])
+	}
+}
+
+// TestMergeChangesOnlyTheFieldsSent: a field the update leaves out keeps its
+// stored value, a field sent replaces the whole value, and "", [], {} and
+// null remove it.
+func TestMergeChangesOnlyTheFieldsSent(t *testing.T) {
+	allHeaders := []string{"X-Muster-Toolset", "X-Tenant"}
+	for _, row := range []struct {
+		name string
+		sent Spec
+		// change makes the expected spec from the stored one.
+		change func(spec map[string]any)
+		kept   []string
+	}{
+		{
+			name: "a field left out keeps its stored value", sent: Spec{"url": "https://new.example.com/mcp"},
+			change: func(spec map[string]any) { spec["url"] = "https://new.example.com/mcp" }, kept: allHeaders,
+		},
+		{
+			name: "an object sent replaces the whole value", sent: Spec{"auth": map[string]any{"type": "none"}},
+			change: func(spec map[string]any) { spec["auth"] = map[string]any{"type": "none"} }, kept: allHeaders,
+		},
+		{
+			name: "headers sent replace the whole map", sent: Spec{"headers": map[string]any{"X-Tenant": Hidden, "X-Region": "eu"}},
+			change: func(spec map[string]any) { spec["headers"] = map[string]any{"X-Tenant": "acme", "X-Region": "eu"} }, kept: []string{"X-Tenant"},
+		},
+		{
+			name: "a list sent replaces the whole value", sent: Spec{"headersFrom": []any{map[string]any{"name": "X-Other", "valueFrom": map[string]any{"type": "Secret", "name": "other", "key": "k"}}}},
+			change: func(spec map[string]any) {
+				spec["headersFrom"] = []any{map[string]any{"name": "X-Other", "valueFrom": map[string]any{"type": "Secret", "name": "other", "key": "k"}}}
+			},
+			kept: allHeaders,
+		},
+		{
+			name: `"" clears a text field`, sent: Spec{"description": ""},
+			change: func(spec map[string]any) { delete(spec, "description") }, kept: allHeaders,
+		},
+		{
+			name: "[] clears a list", sent: Spec{"headersFrom": []any{}},
+			change: func(spec map[string]any) { delete(spec, "headersFrom") }, kept: allHeaders,
+		},
+		{
+			name: "{} clears an object", sent: Spec{"requestMeta": map[string]any{}, "headers": map[string]any{}},
+			change: func(spec map[string]any) { delete(spec, "requestMeta"); delete(spec, "headers") },
+		},
+		{
+			name: "null removes a field", sent: Spec{"timeout": nil, "auth": nil},
+			change: func(spec map[string]any) { delete(spec, "timeout"); delete(spec, "auth") }, kept: allHeaders,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			out, kept, err := Merge(stored(), roundTrip(t, row.sent))
+			require.NoError(t, err)
+			want := stored().Object["spec"].(map[string]any)
+			want["autoStart"] = true
+			row.change(want)
+			assert.Equal(t, roundTrip(t, want), roundTrip(t, out.Object["spec"].(map[string]any)))
+			assert.ElementsMatch(t, row.kept, kept, "the headers whose stored values stay")
+		})
+	}
 }

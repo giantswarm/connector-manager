@@ -75,10 +75,12 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 			"An explicit `false` stays, and muster then waits for a restart (`POST /api/v1/connectors/{name}/restart`)."), h.create)
 	huma.Register(api, operation(http.MethodGet, "getConnector", ToolGetConnector, "/connectors/{name}",
 		"Get one connector", "Header values are hidden. The `ETag` header carries the connector's `etag` as an entity tag, for `If-Match`."), h.get)
-	huma.Register(api, writeOperation(api, http.MethodPut, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
-		"Replace a connector's spec", "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. "+
-			"A spec with other approval settings is refused: `PUT /api/v1/connectors/{name}/approval` changes them. "+
-			"A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent. "+
+	huma.Register(api, writeOperation(api, http.MethodPatch, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
+		"Change the spec fields sent", "Only the fields of `spec` that the body sends change; a field left out keeps its stored value. "+
+			"A field sent replaces its whole value, an object or a list too; `\"\"`, `[]` or `{}` clears it, and `null` removes it (JSON Merge Patch, RFC 7396). "+
+			"A null `autoStart` counts as left out, as on create, and keeps its stored value (`true` when none is stored). "+
+			"The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. "+
+			"Other approval settings, or `null` for one of these fields, are refused: `PUT /api/v1/connectors/{name}/approval` changes the approval settings. "+
 			ifMatchDoc), h.update)
 	huma.Register(api, operation(http.MethodPut, "setConnectorApproval", ToolSetConnectorApproval, "/connectors/{name}/approval",
 		"Set a connector's approval settings (spec.approval)", "muster enforces them: `Allow` runs a tool, `Ask` asks a person first, `Block` hides it. "+

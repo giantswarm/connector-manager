@@ -560,8 +560,8 @@ paths:
           description: Error
       summary: Get one connector
       x-mcp-tool: get_connector
-    put:
-      description: "The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. A spec with other approval settings is refused: `PUT /api/v1/connectors/{name}/approval` changes them. A spec that leaves out `autoStart` (or sets it to null) keeps its stored value, or is written with `autoStart: true` when none is stored; an explicit value is written as sent. An `If-Match` header with the connector's entity tag (`getConnector`'s `ETag`) refuses the write with `412 precondition_failed` when the connector has changed since it was read."
+    patch:
+      description: "Only the fields of `spec` that the body sends change; a field left out keeps its stored value. A field sent replaces its whole value, an object or a list too; `\"\"`, `[]` or `{}` clears it, and `null` removes it (JSON Merge Patch, RFC 7396). A null `autoStart` counts as left out, as on create, and keeps its stored value (`true` when none is stored). The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. Other approval settings, or `null` for one of these fields, are refused: `PUT /api/v1/connectors/{name}/approval` changes the approval settings. An `If-Match` header with the connector's entity tag (`getConnector`'s `ETag`) refuses the write with `412 precondition_failed` when the connector has changed since it was read."
       operationId: updateConnector
       parameters:
         - description: The connector's name (the MCPServer)
@@ -602,7 +602,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: Error
-      summary: Replace a connector's spec
+      summary: Change the spec fields sent
       x-mcp-tool: update_connector
   /api/v1/connectors/{name}/approval:
     put:

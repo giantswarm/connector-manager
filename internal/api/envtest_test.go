@@ -238,6 +238,13 @@ func TestEnvtestConnectors(t *testing.T) {
 		require.Equal(t, http.StatusCreated, status, string(body))
 		status, body = h.call("editor", http.MethodGet, "/api/v1/connectors/rest-made", nil)
 		require.Equal(t, http.StatusOK, status, string(body))
+		status, body = h.call("editor", http.MethodPatch, "/api/v1/connectors/rest-made", map[string]any{"spec": map[string]any{"description": "via REST"}})
+		require.Equal(t, http.StatusOK, status, string(body))
+		status, body = h.call("editor", http.MethodPatch, "/api/v1/connectors/rest-made", map[string]any{"spec": map[string]any{"description": nil}})
+		require.Equal(t, http.StatusOK, status, string(body))
+		spec := h.get(platformNS, "rest-made").Object["spec"].(map[string]any)
+		assert.NotContains(t, spec, "description", "null removes the field")
+		assert.Equal(t, plainSpec()["url"], spec["url"], "a field left out keeps its stored value")
 		status, body = h.call("editor", http.MethodPost, "/api/v1/connectors/rest-made/suspend", map[string]any{})
 		require.Equal(t, http.StatusOK, status, string(body))
 		assert.Equal(t, true, h.get(platformNS, "rest-made").Object["spec"].(map[string]any)["suspended"])
@@ -465,23 +472,28 @@ func TestEnvtestConnectors(t *testing.T) {
 		}
 	})
 
-	t.Run("an update keeps the stored autoStart unless its spec sets it, in the dry run's answer, in git and live", func(t *testing.T) {
-		withAutoStart := func(value any) map[string]any {
+	t.Run("an update changes only the spec fields it sends, and a null autoStart keeps its stored value, in the dry run's answer, in git and live", func(t *testing.T) {
+		created := func(autoStart any) map[string]any {
 			spec := plainSpec()
-			spec["autoStart"] = value
+			spec["timeout"] = int64(30)
+			if autoStart != nil {
+				spec["autoStart"] = autoStart
+			}
 			return spec
 		}
-		// An update replaces the spec, and the CRD's default, false, would
-		// leave the connector unserved after muster's next start.
+		// The API server defaults autoStart to false, which would leave the
+		// connector unserved after muster's next start.
 		for _, row := range []struct {
-			name          string
-			created, sent map[string]any
-			want          bool
+			name    string
+			created map[string]any
+			sent    map[string]any
+			want    bool
 		}{
-			{name: "left-out", created: plainSpec(), sent: plainSpec(), want: true},
-			{name: "null", created: plainSpec(), sent: withAutoStart(nil), want: true},
-			{name: "kept-off", created: withAutoStart(false), sent: plainSpec(), want: false},
-			{name: "sent-off", created: plainSpec(), sent: withAutoStart(false), want: false},
+			{name: "left-out", created: created(nil), sent: map[string]any{}, want: true},
+			{name: "null", created: created(nil), sent: map[string]any{"autoStart": nil}, want: true},
+			{name: "kept-off", created: created(false), sent: map[string]any{}, want: false},
+			{name: "kept-off-null", created: created(false), sent: map[string]any{"autoStart": nil}, want: false},
+			{name: "sent-off", created: created(nil), sent: map[string]any{"autoStart": false}, want: false},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				name := "update-autostart-" + row.name
@@ -489,22 +501,27 @@ func TestEnvtestConnectors(t *testing.T) {
 				require.False(t, isErr, text)
 				sent := maps.Clone(row.sent)
 				sent["description"] = "updated"
+				assertSpec := func(spec map[string]any, where string) {
+					t.Helper()
+					assert.Equal(t, "updated", spec["description"], where)
+					assert.Equal(t, plainSpec()["url"], spec["url"], "%s: a field left out keeps its stored value", where)
+					assert.EqualValues(t, 30, spec["timeout"], "%s: a field left out keeps its stored value", where)
+					assert.Equal(t, row.want, spec["autoStart"], where)
+				}
 
 				text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": name, "spec": sent, "dryRun": true})
 				require.False(t, isErr, text)
-				assert.Equal(t, row.want, h.result(text).Connector.Spec["autoStart"], "the dry run's answer")
+				assertSpec(h.result(text).Connector.Spec, "the dry run's answer")
 
 				text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": name, "spec": sent, "mode": service.ModeCommit})
 				require.False(t, isErr, text)
 				var inPR unstructured.Unstructured
 				require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, "platform/connector-manager/agent-platform."+name+".yaml")), &inPR.Object))
-				assert.Equal(t, row.want, inPR.Object["spec"].(map[string]any)["autoStart"], "the file in git")
+				assertSpec(inPR.Object["spec"].(map[string]any), "the file in git")
 
 				text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": name, "spec": sent})
 				require.False(t, isErr, text)
-				stored := h.get(platformNS, name).Object["spec"].(map[string]any)
-				assert.Equal(t, "updated", stored["description"])
-				assert.Equal(t, row.want, stored["autoStart"], "the stored connector")
+				assertSpec(h.get(platformNS, name).Object["spec"].(map[string]any), "the stored connector")
 			})
 		}
 	})
@@ -843,7 +860,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.NotEqual(t, read.ETag, current)
 		assert.Equal(t, `"`+current+`"`, header.Get("ETag"))
 		for ifMatch, want := range map[string]int{`"` + read.ETag + `"`: http.StatusPreconditionFailed, read.ETag: http.StatusBadRequest} {
-			status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {ifMatch}})
+			status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {ifMatch}})
 			assert.Equal(t, want, status, string(body))
 		}
 		status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned/approval", map[string]any{"approval": map[string]any{"rule": "Block"}}, http.Header{"If-Match": {header.Get("ETag")}})
