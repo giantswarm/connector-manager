@@ -178,10 +178,11 @@ func RefuseOwnedOnCreate(spec Spec) error {
 // (RFC 7396). The fields other tools write keep their stored values: spec may
 // repeat them unchanged, as a get answers them, and anything else, null
 // included, is refused. A header sent back as Hidden keeps its stored value;
-// kept names the headers whose stored values stay. A merged spec without
-// autoStart gets true, create_connector's default: the CRD's default, false,
-// would leave the connector's tools unserved after muster's next start.
-// Metadata stays as stored.
+// kept names the headers whose stored values stay. A null autoStart counts
+// as left out, as on create, and keeps its stored value; a merged spec
+// without autoStart gets true, create_connector's default: the CRD's default,
+// false, would leave the connector's tools unserved after muster's next
+// start. Metadata stays as stored.
 func Merge(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Unstructured, kept []string, err error) {
 	sent, _ := runtime.DeepCopyJSONValue(normalize(map[string]any(spec))).(map[string]any)
 	content, _, _ := unstructured.NestedMap(stored.Object, "spec")
@@ -198,6 +199,9 @@ func Merge(stored *unstructured.Unstructured, spec Spec) (out *unstructured.Unst
 			return nil, nil, fmt.Errorf("%w: spec.%s: %s; send it unchanged or leave it out", apperr.ErrInvalid, field, why)
 		}
 		delete(sent, field)
+	}
+	if v, ok := sent["autoStart"]; ok && v == nil {
+		delete(sent, "autoStart")
 	}
 	oldHeaders, _, _ := unstructured.NestedStringMap(content, "headers")
 	if _, ok := sent["headers"]; !ok {

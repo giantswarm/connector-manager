@@ -115,8 +115,8 @@ JSON Merge Patch (RFC 7396) where it has none:
   too, nested objects do not merge (`update_agent`).
 - `""`, `[]` or `{}` clears a field (`update_agent`); `null` removes it (RFC 7396), also a number
   or a boolean.
-- A spec without `autoStart` after the change gets `true`, the create default: a left-out
-  `autoStart` keeps its stored value, and `null` sets it back to `true`.
+- `autoStart` left out or `null` keeps its stored value, or gets `true`, the create default, when
+  none is stored: as on create, `null` counts as left out.
 - The approval settings, `suspended` and `restartRequestedAt` keep their stored values: a spec may
   leave them out or repeat them unchanged. Anything else, `null` included, is refused, other
   approval settings with a pointer to `set_connector_approval`.

@@ -209,7 +209,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
 		tooldescmcpgo.Describe("Change a connector's spec fields passed, as you; others stay.",
-			"A field passed replaces its whole value; \"\", [] or {} clears it, null removes it (autoStart: true). "+
+			"A field passed replaces its whole value; \"\", [] or {} clears it, null removes it (not autoStart). "+
 				"Approval, suspension, restart and a header sent as (hidden) stay. "+specKinds),
 		nameArg(), namespaceArg(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),

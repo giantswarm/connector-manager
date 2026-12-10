@@ -78,7 +78,7 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	huma.Register(api, writeOperation(api, http.MethodPatch, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
 		"Change the spec fields sent", "Only the fields of `spec` that the body sends change; a field left out keeps its stored value. "+
 			"A field sent replaces its whole value, an object or a list too; `\"\"`, `[]` or `{}` clears it, and `null` removes it (JSON Merge Patch, RFC 7396). "+
-			"A spec without `autoStart` after the change is written with `autoStart: true`, create's default. "+
+			"A null `autoStart` counts as left out, as on create, and keeps its stored value (`true` when none is stored). "+
 			"The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. "+
 			"Other approval settings, or `null` for one of these fields, are refused: `PUT /api/v1/connectors/{name}/approval` changes the approval settings. "+
 			ifMatchDoc), h.update)

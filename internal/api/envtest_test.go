@@ -472,7 +472,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		}
 	})
 
-	t.Run("an update changes only the spec fields it sends, and a merged spec without autoStart gets true, in the dry run's answer, in git and live", func(t *testing.T) {
+	t.Run("an update changes only the spec fields it sends, and a null autoStart keeps its stored value, in the dry run's answer, in git and live", func(t *testing.T) {
 		created := func(autoStart any) map[string]any {
 			spec := plainSpec()
 			spec["timeout"] = int64(30)
@@ -492,7 +492,7 @@ func TestEnvtestConnectors(t *testing.T) {
 			{name: "left-out", created: created(nil), sent: map[string]any{}, want: true},
 			{name: "null", created: created(nil), sent: map[string]any{"autoStart": nil}, want: true},
 			{name: "kept-off", created: created(false), sent: map[string]any{}, want: false},
-			{name: "kept-off-null", created: created(false), sent: map[string]any{"autoStart": nil}, want: true},
+			{name: "kept-off-null", created: created(false), sent: map[string]any{"autoStart": nil}, want: false},
 			{name: "sent-off", created: created(nil), sent: map[string]any{"autoStart": false}, want: false},
 		} {
 			t.Run(row.name, func(t *testing.T) {

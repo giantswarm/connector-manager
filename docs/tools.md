@@ -382,7 +382,7 @@ muster disconnects a suspended connector.
 ```text
 Change a connector's spec fields passed, as you; others stay.
 
-A field passed replaces its whole value; "", [] or {} clears it, null removes it (autoStart: true). Approval, suspension, restart and a header sent as (hidden) stay. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
+A field passed replaces its whole value; "", [] or {} clears it, null removes it (not autoStart). Approval, suspension, restart and a header sent as (hidden) stay. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
 ```
 
 ```json
