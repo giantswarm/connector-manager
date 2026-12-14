@@ -171,6 +171,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		brandmcpgo.WithGiantSwarmIcon(),
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions("Create, change, suspend, restart and remove the connectors muster serves (muster MCPServers), as you: your Kubernetes permissions decide. "+
+			"Name an organization (organization, and public for its public namespace) for its connectors, or leave both out for the platform's Public connectors. "+
 			"A connector managed in git is changed with mode commit, which opens a pull request as you. "+
 			"Credentials are never sent as arguments: a connector names an existing Secret, or a Secret reference without a name has a person enter a new key on credential-api's page."),
 	)...)

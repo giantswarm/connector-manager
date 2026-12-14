@@ -127,14 +127,24 @@ func testOwners(t *testing.T, h *harness) {
 		assert.Equal(t, "not_found: organization beta not found", text, "not admitted to beta's own namespace")
 	})
 
-	t.Run("an organization whose reported namespace does not carry its labels is not ready, and nothing is read there", func(t *testing.T) {
+	t.Run("an organization whose reported namespace does not carry its labels is not ready", func(t *testing.T) {
 		for _, row := range []struct {
-			public bool
-			space  string
-		}{{false, "namespace"}, {true, "public namespace"}} {
-			text, isErr := h.tool("cluster-editor", ToolListConnectors, map[string]any{"organization": "stale", "public": row.public})
+			organization string
+			public       bool
+		}{
+			{"stale", false},   // another organization's name
+			{"stale", true},    // another organization's namespace
+			{"renamed", false}, // another Organization's UID
+			{"inward", true},   // no public label on a public namespace
+			{"outward", false}, // the public label on a namespace of its own
+		} {
+			space := "namespace"
+			if row.public {
+				space = "public namespace"
+			}
+			text, isErr := h.tool("cluster-editor", ToolListConnectors, map[string]any{"organization": row.organization, "public": row.public})
 			require.True(t, isErr, text)
-			assert.Equal(t, "conflict: organization stale is not ready yet: agent-platform-operator has not reported its "+row.space+", or it does not carry the organization's labels; nothing was read or written, try again shortly", text)
+			assert.Equal(t, "conflict: organization "+row.organization+" is not ready yet: agent-platform-operator has not reported its "+space+", or it does not carry the organization's labels; nothing was read or written, try again shortly", text)
 		}
 	})
 

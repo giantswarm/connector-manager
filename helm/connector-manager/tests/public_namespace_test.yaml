@@ -21,6 +21,9 @@ tests:
           content: --namespace=agent-platform
       - notContains:
           path: spec.template.spec.containers[0].args
+          content: --public-namespace=
+      - notContains:
+          path: spec.template.spec.containers[0].args
           content: --public-namespace=public-agents
   - it: sends new Public connectors to the Platform public namespace with namespaces.public
     set:

@@ -66,6 +66,14 @@ const (
 	gitOrgNS     = "org-git"
 )
 
+// The labels agent-platform-operator sets on an organization's namespaces,
+// written out here so that a wrong name in the service fails the tests.
+const (
+	orgLabel    = "agent-platform.giantswarm.io/organization"
+	orgUIDLabel = "agent-platform.giantswarm.io/organization-uid"
+	spaceLabel  = "agent-platform.giantswarm.io/space"
+)
+
 // hostedCredential is the credential in the URL of a GitRepository on a host
 // that is not GitHub: no answer and no log line may show it.
 const hostedCredential = "fixture-password"
@@ -964,7 +972,7 @@ func newHarness(t *testing.T) *harness {
 		func(context.Context) (*gitops.GitHubUserAccessToken, error) {
 			return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
 		}, clients.own.Dynamic)
-	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: service.OrganizationLabel, Operator: metav1.LabelSelectorOpExists}}})
+	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: orgLabel, Operator: metav1.LabelSelectorOpExists}}})
 	require.NoError(t, err)
 	// Before the Change-over: new Public connectors go to muster's namespace.
 	h.cfg = service.Config{MusterNamespace: platformNS, NamespaceSelector: selector}
@@ -1052,16 +1060,26 @@ func (h *harness) seedCluster() {
 		{name: "remote", namespace: "org-remote", flux: map[string]string{gitops.LabelKustomizeName: "remote", gitops.LabelKustomizeNamespace: "flux-system"}},
 	} {
 		uid := h.organization(org.name, org.namespace, org.public)
-		labels := map[string]string{service.OrganizationLabel: org.name, service.OrganizationUIDLabel: uid}
+		labels := map[string]string{orgLabel: org.name, orgUIDLabel: uid}
 		maps.Copy(labels, org.flux)
 		nsLabels[org.namespace] = labels
 		if org.public != "" {
-			nsLabels[org.public] = map[string]string{service.OrganizationLabel: org.name, service.OrganizationUIDLabel: uid, service.SpaceLabel: service.SpacePublic}
+			nsLabels[org.public] = map[string]string{orgLabel: org.name, orgUIDLabel: uid, spaceLabel: "public"}
 		}
 	}
-	// stale reports namespaces the operator keeps for others: acme's, and as
-	// its public namespace beta's own namespace.
-	h.organization("stale", orgNS, "org-beta")
+	// Organizations whose reported namespaces do not carry the labels kept
+	// for that report: stale's namespace carries another organization's name
+	// and no UID, and stale reports beta's namespace as its public one;
+	// inward reports its own namespace as its public one; outward a public
+	// namespace as its own; renamed's namespace carries another UID.
+	h.organization("stale", "org-stale", "org-beta")
+	nsLabels["org-stale"] = map[string]string{orgLabel: acme}
+	inward := h.organization("inward", "org-inward", "org-inward")
+	nsLabels["org-inward"] = map[string]string{orgLabel: "inward", orgUIDLabel: inward}
+	outward := h.organization("outward", "public-agents-outward", "")
+	nsLabels["public-agents-outward"] = map[string]string{orgLabel: "outward", orgUIDLabel: outward, spaceLabel: "public"}
+	h.organization("renamed", "org-renamed", "")
+	nsLabels["org-renamed"] = map[string]string{orgLabel: "renamed", orgUIDLabel: "00000000-0000-0000-0000-000000000000"}
 	for name, labels := range nsLabels {
 		_, err := h.typed.CoreV1().Namespaces().Create(h.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
 		require.NoError(t, err)
