@@ -95,20 +95,16 @@ them.
 
 {{/*
 Refuses an OAuth configuration helm-mcp-lib renders but connector-manager
-cannot serve: credentials.apiURL without this server's own key, which seals
-the requestState of the credential page's URL elicitation; and, while the
-trusted issuer is derived (no oauth.resourceServer.trustedIssuers), a
-required audience it does not accept, since muster's forwarded ID tokens
-carry the required audiences. The derived issuer accepts the OpenID
-Provider's client ID (oauth.authorizationServer.openIDProvider.client.id,
-else global.identity.clientId) and global.identity.kubernetes.audiences.
+cannot serve: while the trusted issuer is derived (no
+oauth.resourceServer.trustedIssuers), a required audience it does not
+accept, since muster's forwarded ID tokens carry the required audiences. The
+derived issuer accepts the OpenID Provider's client ID
+(oauth.authorizationServer.openIDProvider.client.id, else
+global.identity.clientId) and global.identity.kubernetes.audiences.
 */}}
 {{- define "connector-manager.oauthCheck" -}}
 {{- if .Values.oauth.enabled -}}
 {{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
-{{- if and .Values.credentials.apiURL (not $oauth.encryptionKey.secretKeyRef.name) -}}
-{{- fail "credentials.apiURL requires oauth.encryptionKey.secretKeyRef.name: the Secret with this server's own key, which seals the requestState of the credential page's URL elicitation" -}}
-{{- end -}}
 {{- if not $oauth.resourceServer.trustedIssuers -}}
 {{- $g := include "connector-manager.globalIdentity" . | fromJson -}}
 {{- $accepted := concat (list ($oauth.authorizationServer.openIDProvider.client.id | default (dig "clientId" "" $g))) (dig "kubernetes" "audiences" list $g) -}}

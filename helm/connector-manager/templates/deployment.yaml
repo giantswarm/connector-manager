@@ -21,6 +21,11 @@ spec:
       {{- include "labels.selector" . | nindent 6 }}
   template:
     metadata:
+      {{- /* Every replica restarts together on a new generated key. */}}
+      {{- with (include "helm-mcp-lib.oauth.encryptionKey" . | fromJson).checksum }}
+      annotations:
+        checksum/oauth-encryption-key: {{ . }}
+      {{- end }}
       labels:
         {{- include "labels.common" . | nindent 8 }}
     spec:

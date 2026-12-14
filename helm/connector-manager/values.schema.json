@@ -4,6 +4,66 @@
         "oauth.schema.json": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$defs": {
+                "certificateAuthority": {
+                    "type": "object",
+                    "description": "A CA bundle from a Secret or a ConfigMap the release owns, mounted as mcp-oauth's caFile.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "configMapKeyRef": {
+                            "$ref": "#/$defs/oauth.schema.json/$defs/keyRef"
+                        },
+                        "secretKeyRef": {
+                            "$ref": "#/$defs/oauth.schema.json/$defs/keyRef"
+                        }
+                    },
+                    "maxProperties": 1,
+                    "minProperties": 1
+                },
+                "idPAuthorizationServer": {
+                    "type": "object",
+                    "description": "An IdP Authorization Server; mcp-oauth's IdP Authorization Server object, with certificateAuthority in place of caFile.",
+                    "required": [
+                        "issuer"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "allowPrivateIPJWKSHosts": {
+                            "type": "array",
+                            "description": "Hostnames whose JWKS endpoint may resolve to a private address.",
+                            "items": {
+                                "type": "string"
+                            }
+                        },
+                        "allowedClaims": {
+                            "type": "object",
+                            "description": "Claim name to exact value or glob pattern an ID-JAG must match.",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        },
+                        "certificateAuthority": {
+                            "$ref": "#/$defs/oauth.schema.json/$defs/certificateAuthority",
+                            "description": "CA bundle for the issuer's metadata and JWKS endpoints."
+                        },
+                        "issuer": {
+                            "type": "string",
+                            "description": "https issuer identifier, no query or fragment."
+                        },
+                        "jwksURI": {
+                            "type": "string",
+                            "description": "https JWKS endpoint. Empty reads jwks_uri from the issuer's metadata."
+                        },
+                        "subjectClaim": {
+                            "type": "string",
+                            "description": "sub (the default) or email, accepted only when email_verified is true.",
+                            "enum": [
+                                "",
+                                "sub",
+                                "email"
+                            ]
+                        }
+                    }
+                },
                 "keyRef": {
                     "type": "object",
                     "description": "A key of a Secret or ConfigMap in the release namespace.",
@@ -57,19 +117,8 @@
                             "minItems": 1
                         },
                         "certificateAuthority": {
-                            "type": "object",
-                            "description": "CA bundle for the JWKS endpoint, from a Secret or a ConfigMap the release owns.",
-                            "additionalProperties": false,
-                            "properties": {
-                                "configMapKeyRef": {
-                                    "$ref": "#/$defs/oauth.schema.json/$defs/keyRef"
-                                },
-                                "secretKeyRef": {
-                                    "$ref": "#/$defs/oauth.schema.json/$defs/keyRef"
-                                }
-                            },
-                            "maxProperties": 1,
-                            "minProperties": 1
+                            "$ref": "#/$defs/oauth.schema.json/$defs/certificateAuthority",
+                            "description": "CA bundle for the JWKS endpoint, from a Secret or a ConfigMap the release owns."
                         },
                         "issuer": {
                             "type": "string",
@@ -105,6 +154,15 @@
                     "description": "This server's own authorization server: people sign in through its OpenID Provider and MCP clients get tokens from this server.",
                     "additionalProperties": false,
                     "properties": {
+                        "accessTokenFormat": {
+                            "type": "string",
+                            "description": "Format of the access tokens this server issues (OAUTH_ACCESS_TOKEN_FORMAT): opaque, or jwt for RFC 9068 JWT access tokens, signed with a key derived from the encryption key. mcp-oauth requires jwt with idPAuthorizationServers.",
+                            "enum": [
+                                "opaque",
+                                "jwt"
+                            ],
+                            "default": "opaque"
+                        },
                         "clientIDMetadataDocuments": {
                             "type": "object",
                             "description": "Client ID Metadata Documents (MCP).",
@@ -114,6 +172,24 @@
                                     "type": "boolean",
                                     "description": "Accept URL client IDs (OAUTH_ENABLE_CLIENT_ID_METADATA_DOCUMENTS).",
                                     "default": true
+                                },
+                                "preRegistered": {
+                                    "type": "array",
+                                    "description": "Pre-registered Client Identifier URLs (OAUTH_PRE_REGISTERED_CLIENT_ID_METADATA_DOCUMENTS, draft-ietf-oauth-client-id-metadata-document section 9.2): each a Client ID Metadata Document that mcp-oauth uses as written and never fetches. Requires enabled.",
+                                    "items": {
+                                        "type": "object",
+                                        "required": [
+                                            "client_id"
+                                        ],
+                                        "additionalProperties": true,
+                                        "properties": {
+                                            "client_id": {
+                                                "type": "string",
+                                                "minLength": 1
+                                            }
+                                        }
+                                    },
+                                    "default": []
                                 }
                             }
                         },
@@ -170,6 +246,14 @@
                                     "default": false
                                 }
                             }
+                        },
+                        "idPAuthorizationServers": {
+                            "type": "array",
+                            "description": "IdP Authorization Servers whose ID-JAGs this server, as their Resource Authorization Server, exchanges for its access tokens (OAUTH_IDP_AUTHORIZATION_SERVERS, draft-ietf-oauth-identity-assertion-authz-grant section 4.4.1), set only by installation administrators. Requires accessTokenFormat jwt. Their bearer tokens are accepted only when the issuer is also in resourceServer.trustedIssuers.",
+                            "items": {
+                                "$ref": "#/$defs/oauth.schema.json/$defs/idPAuthorizationServer"
+                            },
+                            "default": []
                         },
                         "issuer": {
                             "type": "string",
@@ -246,6 +330,24 @@
                                 }
                             }
                         },
+                        "preRegisteredClients": {
+                            "type": "array",
+                            "description": "Confidential clients registered out of band (OAUTH_PRE_REGISTERED_CLIENTS, MCP pre-registration): each the RFC 7591 metadata of a private_key_jwt client with its public keys inline.",
+                            "items": {
+                                "type": "object",
+                                "required": [
+                                    "client_id"
+                                ],
+                                "additionalProperties": true,
+                                "properties": {
+                                    "client_id": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    }
+                                }
+                            },
+                            "default": []
+                        },
                         "storage": {
                             "type": "object",
                             "description": "Where sessions and tokens are stored.",
@@ -308,7 +410,7 @@
                     "properties": {
                         "secretKeyRef": {
                             "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
-                            "description": "Secret key with the key (OAUTH_ENCRYPTION_KEY_FILE); required with storage type valkey and for URL mode elicitation.",
+                            "description": "Secret key with the key (OAUTH_ENCRYPTION_KEY_FILE). Left empty, the chart generates the key in the Secret <fullname>-oauth-encryption-key, entry encryption-key (helm-mcp-lib.oauth.encryptionKeySecret).",
                             "default": {
                                 "key": "encryption-key",
                                 "name": ""
@@ -400,7 +502,7 @@
             "properties": {
                 "apiURL": {
                     "type": "string",
-                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled` with `oauth.encryptionKey`, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in."
+                    "description": "Base URL of credential-api's manager API, normally its in-cluster Service: where a person enters a connector's key (an API key, or an OAuth client's ID and secret) on credential-api's own page. Empty: a connector names an existing Secret only. Needs `oauth.enabled`, whose `oauth.encryptionKey` (generated unless a Secret is named) seals the page's requestState, and connector-manager's ServiceAccount bound to credential-api's `credential-api:manager` ClusterRole by a RoleBinding in each namespace it writes connectors' keys in."
                 },
                 "audience": {
                     "type": "string",
@@ -759,7 +861,7 @@
         "oauth": {
             "$ref": "#/$defs/oauth.schema.json",
             "type": "object",
-            "description": "mcp-oauth's settings in helm-mcp-lib's layout (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`, `oauth.encryptionKey`; see helm-mcp-lib's `oauth` schema), rendered into the `OAUTH_*` environment by the library. connector-manager is a resource server only: it requires the person's ID token on both listeners, validates it against the OpenID Provider's keys and presents it at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only. The schema is the library's `oauth` schema at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal.",
+            "description": "mcp-oauth's settings in helm-mcp-lib's layout (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`, `oauth.encryptionKey`; see helm-mcp-lib's `oauth` schema), rendered into the `OAUTH_*` environment by the library. connector-manager is a resource server only: it requires the person's ID token on both listeners, validates it against the OpenID Provider's keys and presents it at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only. With no `oauth.encryptionKey.secretKeyRef.name`, the chart generates this server's own key in `<fullname>-oauth-encryption-key` and mounts it; an offline render (`helm template`) carries no key, so name a Secret of your own where manifests are rendered offline. The schema is the library's `oauth` schema at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal.",
             "unevaluatedProperties": false
         },
         "podSecurityContext": {
