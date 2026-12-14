@@ -1,2 +1,25 @@
 // Repo-owned Renovate overrides. Edit this file; devctl preserves it.
-{}
+{
+  packageRules: [
+    {
+      // A Go module update merges with no person: lang-go.json5 automerges
+      // patches, and Marge merges green patches and minors. As `fix(deps)`
+      // (config:recommended's :semanticPrefixFixDepsChoreOthers) each of those
+      // merges was a stable patch release. As `chore(deps)` it makes no
+      // release (cliff.toml skips `chore`); the next `fix` or `feat` that a
+      // person merges releases it. The rule covers the whole manager: modules,
+      // the `go` directive and the toolchain.
+      matchManagers: [
+        'gomod',
+      ],
+      semanticCommitType: 'chore',
+    },
+  ],
+  // A vulnerability fix stays `fix(deps)`, and so a stable patch release, also
+  // for an indirect module. Renovate copies this object into the `force` of
+  // the rule it adds for each alert, and a forced option wins over every
+  // packageRules entry, the rule above included.
+  vulnerabilityAlerts: {
+    semanticCommitType: 'fix',
+  },
+}
