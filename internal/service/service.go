@@ -8,8 +8,8 @@
 // organization is resolved first, and answers not found to a caller not
 // admitted to it (organization.go). Then the caller's permission is checked
 // with self-subject access reviews, so that a caller without the call's
-// verbs gets the same refusal whether or not the connector exists, and the
-// call acts as the caller.
+// verbs is refused whether or not the connector exists, and the call acts
+// as the caller.
 package service
 
 import (

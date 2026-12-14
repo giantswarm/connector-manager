@@ -53,8 +53,8 @@ Every tool takes `organization` and `public`, as agent-manager's tools do; no to
   write refuses it.
 
 Each call asks the API server, as the person, whether they may use the call's verbs on
-`mcpservers`, so a person without them gets the same refusal for an existing connector and a missing
-one; the refusal names the verbs and the namespace. In an organization's namespace the verbs are
+`mcpservers`, so a person without them gets `forbidden`, not `not_found`, for an existing connector
+and a missing one alike; the refusal names the verbs and a namespace. In an organization's namespace the verbs are
 checked before the connector is read. For a Public connector `get` is checked in both places before
 it is read, then the call's other verbs where it is found; a name in neither place answers
 `not_found` only to a person who may use those verbs in one of them. A write to an existing

@@ -14,7 +14,7 @@ set:
     resourceServer:
       authorizationServers: [https://dex.example.test]
 tests:
-  - it: reads Organizations, which resolve every call that names an organization, and writes none
+  - it: reads Organizations, which resolve every call that names an organization, with get only in that rule
     documentSelector:
       path: kind
       value: ClusterRole

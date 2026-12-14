@@ -125,7 +125,7 @@ func (s *Service) existing(ctx context.Context, caller *kube.Clients, w *Write, 
 // missingPublic answers a call on a Public connector's name that is in no
 // place: not found when the caller may use verbs in some place, otherwise
 // the refusal of the first place, as for a connector there, so a caller
-// without the call's verbs learns nothing of which names exist.
+// without the call's verbs is refused whether or not the name exists.
 func (s *Service) missingPublic(ctx context.Context, caller *kube.Clients, w *Write, verbs ...string) error {
 	places := s.publicPlaces()
 	for _, namespace := range places {
