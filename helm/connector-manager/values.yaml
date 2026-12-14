@@ -51,7 +51,9 @@ namespaces:
 # Off, calls act with the ServiceAccount, which may write no connector: for a
 # local development setup only. With no `oauth.encryptionKey.secretKeyRef.name`,
 # the chart generates this server's own key in
-# `<fullname>-oauth-encryption-key`. The schema is the library's `oauth` schema
+# `<fullname>-oauth-encryption-key` and mounts it; an offline render
+# (`helm template`) carries no key, so name a Secret of your own where
+# manifests are rendered offline. The schema is the library's `oauth` schema
 # at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two
 # equal.
 oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.8.0/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
