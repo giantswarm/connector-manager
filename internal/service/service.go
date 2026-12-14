@@ -1,14 +1,15 @@
 // Package service is connector-manager's one implementation of its tools,
 // which the REST API and the MCP server both call. Every connector read and
 // write is made as the caller; connector-manager's own identity reads
-// namespaces and Flux objects only.
+// Organizations, namespaces and Flux objects only.
 //
 // A call names an organization, and with public its public namespace, or no
 // organization for the platform's Public connectors (place.go). An
 // organization is resolved first, and answers not found to a caller not
 // admitted to it (organization.go). Then the caller's permission is checked
-// with a self-subject access review that does not depend on whether the
-// connector exists, and the call acts as the caller.
+// with self-subject access reviews, so that a caller without the call's
+// verbs gets the same refusal whether or not the connector exists, and the
+// call acts as the caller.
 package service
 
 import (
@@ -410,10 +411,11 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		return nil, err
 	}
 	// The write below is the object of this read, its uid and
-	// resourceVersion, and a delete carries its uid as a precondition: a
-	// change made after it is a conflict, and a connector deleted and
-	// created again under the name in between is not changed. ifMatch also
-	// refuses one made since the caller's own read.
+	// resourceVersion, and a delete carries both as preconditions: a change
+	// made after it, a Platform server's label among them, is a conflict,
+	// and a connector deleted and created again under the name in between
+	// is not changed. ifMatch also refuses one made since the caller's own
+	// read.
 	if w.IfMatch != "" && w.IfMatch != connector.ETag(stored) {
 		return nil, fmt.Errorf("%w: connector %s/%s has changed since you read it (ifMatch is not its etag now): read it again with get_connector and make your change on what it holds now",
 			apperr.ErrPreconditionFailed, w.Namespace, w.Name)
@@ -430,8 +432,8 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	request := gitops.Request{Namespace: w.Namespace, Applied: applied, Verb: verb, Tool: tool,
 		Summary: fmt.Sprintf("%s connector %s/%s", title, w.Namespace, w.Name)}
 	if change == nil {
-		uid := stored.GetUID()
-		if err := resource.Delete(ctx, w.Name, metav1.DeleteOptions{DryRun: s.dryRun(*w), Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil {
+		uid, version := stored.GetUID(), stored.GetResourceVersion()
+		if err := resource.Delete(ctx, w.Name, metav1.DeleteOptions{DryRun: s.dryRun(*w), Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}}); err != nil {
 			return nil, kubeError(err, "delete connector "+w.Namespace+"/"+w.Name)
 		}
 		if w.Mode == ModeCommit {

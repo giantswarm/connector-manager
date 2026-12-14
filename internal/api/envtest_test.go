@@ -139,13 +139,21 @@ func TestEnvtestConnectors(t *testing.T) {
 	}
 	h := newHarness(t)
 
-	t.Run("an outsider gets the same refusal for an existing Public connector and a missing one", func(t *testing.T) {
-		for _, tool := range []string{ToolGetConnector, ToolUpdateConnector, ToolSetConnectorApproval, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector} {
-			existing, isErr := h.tool("outsider", tool, callArgs(tool, "existing", nil))
-			require.True(t, isErr, existing)
-			assert.True(t, strings.HasPrefix(existing, "forbidden: "), existing)
-			missing, _ := h.tool("outsider", tool, callArgs(tool, "no-such-connector", nil))
-			assert.Equal(t, existing, missing, "%s: a missing connector answers as an existing one", tool)
+	t.Run("a caller without the call's verbs gets the same refusal for an existing Public connector and a missing one", func(t *testing.T) {
+		for _, row := range []struct {
+			user  string
+			tools []string
+		}{
+			{"outsider", append([]string{ToolGetConnector}, writeTools...)},
+			{"viewer", writeTools}, // may get, and write nowhere
+		} {
+			for _, tool := range row.tools {
+				existing, isErr := h.tool(row.user, tool, callArgs(tool, "existing", nil))
+				require.True(t, isErr, existing)
+				assert.True(t, strings.HasPrefix(existing, "forbidden: "), existing)
+				missing, _ := h.tool(row.user, tool, callArgs(tool, "no-such-connector", nil))
+				assert.Equal(t, existing, missing, "%s %s: a missing connector answers as an existing one", row.user, tool)
+			}
 		}
 		created, isErr := h.tool("outsider", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "sneaky", "spec": plainSpec()})
 		require.True(t, isErr)
@@ -1071,7 +1079,8 @@ func (h *harness) seedCluster() {
 	// for that report: stale's namespace carries another organization's name
 	// and no UID, and stale reports beta's namespace as its public one;
 	// inward reports its own namespace as its public one; outward a public
-	// namespace as its own; renamed's namespace carries another UID.
+	// namespace as its own; renamed's namespace carries another UID, and
+	// unclaimed's none.
 	h.organization("stale", "org-stale", "org-beta")
 	nsLabels["org-stale"] = map[string]string{orgLabel: acme}
 	inward := h.organization("inward", "org-inward", "org-inward")
@@ -1080,6 +1089,8 @@ func (h *harness) seedCluster() {
 	nsLabels["public-agents-outward"] = map[string]string{orgLabel: "outward", orgUIDLabel: outward, spaceLabel: "public"}
 	h.organization("renamed", "org-renamed", "")
 	nsLabels["org-renamed"] = map[string]string{orgLabel: "renamed", orgUIDLabel: "00000000-0000-0000-0000-000000000000"}
+	h.organization("unclaimed", "org-unclaimed", "")
+	nsLabels["org-unclaimed"] = map[string]string{orgLabel: "unclaimed"}
 	for name, labels := range nsLabels {
 		_, err := h.typed.CoreV1().Namespaces().Create(h.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
 		require.NoError(t, err)
@@ -1109,7 +1120,7 @@ func (h *harness) seedCluster() {
 	clusterRole("acme-owner", rbacv1.PolicyRule{APIGroups: []string{service.OrganizationGVR.Group}, Resources: []string{service.OrganizationGVR.Resource}, ResourceNames: []string{acme}, Verbs: []string{"get", "update"}})
 	// connector-manager's own: Organizations, namespaces and Flux objects,
 	// read only, as its chart grants them.
-	clusterRole("connector-manager", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "list"}},
+	clusterRole("connector-manager", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get"}},
 		rbacv1.PolicyRule{APIGroups: []string{service.OrganizationGVR.Group}, Resources: []string{service.OrganizationGVR.Resource}, Verbs: []string{"get"}},
 		rbacv1.PolicyRule{APIGroups: []string{kustomizationGVR.Group}, Resources: []string{kustomizationGVR.Resource}, Verbs: []string{"get"}},
 		rbacv1.PolicyRule{APIGroups: []string{gitRepositoryGVR.Group}, Resources: []string{gitRepositoryGVR.Resource}, Verbs: []string{"get"}})

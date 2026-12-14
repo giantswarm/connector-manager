@@ -52,11 +52,14 @@ Every tool takes `organization` and `public`, as agent-manager's tools do; no to
   Platform server, not a connector: `list_connectors` and `get_connector` leave it out, and every
   write refuses it.
 
-Then each call asks the API server whether the person may use the call's verbs on `mcpservers` in
-the namespace, before it reads the connector, so a person without them gets the same refusal for an
-existing connector and a missing one; the refusal names the verbs and the namespace. A write to an
-existing connector writes the object it read, its UID and `resourceVersion`, so a connector deleted
-and created again under the name in between is not changed.
+Each call asks the API server, as the person, whether they may use the call's verbs on
+`mcpservers`, so a person without them gets the same refusal for an existing connector and a missing
+one; the refusal names the verbs and the namespace. In an organization's namespace the verbs are
+checked before the connector is read. For a Public connector `get` is checked in both places before
+it is read, then the call's other verbs where it is found; a name in neither place answers
+`not_found` only to a person who may use those verbs in one of them. A write to an existing
+connector carries the UID and `resourceVersion` of the object it read, so a change made in between,
+or a connector deleted and created again under the name, is a conflict and changes nothing.
 
 The build is in the MCP `serverInfo`. Without commit mode the write tools' `mode` offers `apply`
 only.

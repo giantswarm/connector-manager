@@ -112,7 +112,7 @@ func (s *Service) existing(ctx context.Context, caller *kube.Clients, w *Write, 
 		return nil, err
 	}
 	if len(found) == 0 {
-		return nil, fmt.Errorf("%w: connector %s does not exist in namespace %s", apperr.ErrNotFound, w.Name, strings.Join(s.publicPlaces(), " or "))
+		return nil, s.missingPublic(ctx, caller, w, verbs...)
 	}
 	stored := found[0]
 	w.Namespace = stored.GetNamespace()
@@ -120,6 +120,25 @@ func (s *Service) existing(ctx context.Context, caller *kube.Clients, w *Write, 
 		return nil, notConnector(stored)
 	}
 	return stored, s.authorize(ctx, caller, w.Namespace, w.Name, verbs...)
+}
+
+// missingPublic answers a call on a Public connector's name that is in no
+// place: not found when the caller may use verbs in some place, otherwise
+// the refusal of the first place, as for a connector there, so a caller
+// without the call's verbs learns nothing of which names exist.
+func (s *Service) missingPublic(ctx context.Context, caller *kube.Clients, w *Write, verbs ...string) error {
+	places := s.publicPlaces()
+	for _, namespace := range places {
+		err := s.authorize(ctx, caller, namespace, w.Name, verbs...)
+		if err == nil {
+			return fmt.Errorf("%w: connector %s does not exist in namespace %s", apperr.ErrNotFound, w.Name, strings.Join(places, " or "))
+		}
+		if !isForbidden(err) {
+			return err
+		}
+	}
+	w.Namespace = places[0]
+	return refusal(places[0], verbs)
 }
 
 // notConnector answers a call on a Platform server.

@@ -132,11 +132,12 @@ func testOwners(t *testing.T, h *harness) {
 			organization string
 			public       bool
 		}{
-			{"stale", false},   // another organization's name
-			{"stale", true},    // another organization's namespace
-			{"renamed", false}, // another Organization's UID
-			{"inward", true},   // no public label on a public namespace
-			{"outward", false}, // the public label on a namespace of its own
+			{"stale", false},     // another organization's name
+			{"stale", true},      // another organization's namespace
+			{"renamed", false},   // another Organization's UID
+			{"inward", true},     // no public label on a public namespace
+			{"outward", false},   // the public label on a namespace of its own
+			{"unclaimed", false}, // no UID label
 		} {
 			space := "namespace"
 			if row.public {
@@ -188,7 +189,7 @@ func testOwners(t *testing.T, h *harness) {
 		assert.Contains(t, text, `"namespace": "`+publicNS+`"`)
 		text, isErr = after.tool("editor", ToolListConnectors, nil)
 		require.False(t, isErr, text)
-		assert.Subset(t, listed(t, text), []string{platformNS + "/not-moved", publicNS + "/relocated", publicNS + "/plain-after"})
+		assert.Subset(t, listed(t, text), []string{platformNS + "/not-moved", publicNS + "/relocated"})
 	})
 
 	t.Run("a new Public connector under a name the platform uses, in either place, is refused, naming what uses it", func(t *testing.T) {

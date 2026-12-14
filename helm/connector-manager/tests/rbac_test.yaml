@@ -1,0 +1,27 @@
+suite: the ServiceAccount's ClusterRole
+templates:
+  - templates/rbac.yaml
+release:
+  name: connector-manager
+  namespace: agent-platform
+set:
+  global:
+    domain: example.test
+    identity:
+      issuerUrl: https://dex.example.test
+      clientId: agent-platform
+  oauth:
+    resourceServer:
+      authorizationServers: [https://dex.example.test]
+tests:
+  - it: reads Organizations, which resolve every call that names an organization, and writes none
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["security.giantswarm.io"]
+            resources: ["organizations"]
+            verbs: ["get"]

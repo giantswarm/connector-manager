@@ -145,10 +145,13 @@ func namespaceIn(org *unstructured.Unstructured, public bool) string {
 }
 
 // keptFor reports whether ns carries the labels agent-platform-operator puts
-// on org's namespace of the space public chooses: org's name, its UID where
-// both are known, and SpaceLabel set to SpacePublic on the public namespace
-// and absent on the organization namespace. A namespace being deleted is
-// none.
+// on org's namespace of the space public chooses: org's name, its UID, and
+// SpaceLabel set to SpacePublic on the public namespace and absent on the
+// organization namespace. A namespace being deleted is none. Unlike
+// agent-manager's resolver, a namespace without the UID label is not kept:
+// the operator writes only namespaces that carry its Organization's UID, and
+// the Organization CRD says a missing label means not ready, so a namespace
+// left by an earlier Organization of the name is never one.
 func keptFor(ns *corev1.Namespace, org *unstructured.Unstructured, public bool) bool {
 	if ns.DeletionTimestamp != nil || ns.Status.Phase == corev1.NamespaceTerminating {
 		return false
@@ -157,7 +160,7 @@ func keptFor(ns *corev1.Namespace, org *unstructured.Unstructured, public bool) 
 	if name, ok := labels[OrganizationLabel]; !ok || name != org.GetName() {
 		return false
 	}
-	if uid := labels[OrganizationUIDLabel]; uid != "" && org.GetUID() != "" && uid != string(org.GetUID()) {
+	if uid := labels[OrganizationUIDLabel]; uid == "" || uid != string(org.GetUID()) {
 		return false
 	}
 	space, spaced := labels[SpaceLabel]

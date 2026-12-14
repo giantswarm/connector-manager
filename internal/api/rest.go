@@ -510,7 +510,7 @@ const apiDescription = "Connector management for the Giant Swarm Agent Platform.
 	"the Platform public namespace once the installation's Change-over is on, else to muster's namespace, and one that forwards the person's identity always to muster's namespace; " +
 	"an existing one is found where it is. `public` without `organization` is refused, and so is `namespace`. Results carry the connector's `namespace`. " +
 	"An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. " +
-	"Your permission on the connectors is checked before they are read: without it a call answers `403 forbidden`, naming the verb and the namespace, " +
+	"Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, " +
 	"whether or not the connector exists. A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: " +
 	"no route shows or changes it.\n\n" +
 	"Every write takes `dryRun` and `mode`:\n" +
