@@ -49,9 +49,12 @@ namespaces:
 # server only: it requires the person's ID token on both listeners, validates
 # it against the OpenID Provider's keys and presents it at the Kubernetes API.
 # Off, calls act with the ServiceAccount, which may write no connector: for a
-# local development setup only. The schema is the library's `oauth` schema at
-# the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal.
-oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.6.0/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
+# local development setup only. With no `oauth.encryptionKey.secretKeyRef.name`,
+# the chart generates this server's own key in
+# `<fullname>-oauth-encryption-key`. The schema is the library's `oauth` schema
+# at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two
+# equal.
+oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.8.0/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
   enabled: true
   authorizationServer:
     # connector-manager runs no authorization server of its own. The public
@@ -75,8 +78,12 @@ oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-li
     secretKeyRef:
       # Secret with this server's own 32-byte key (`OAUTH_ENCRYPTION_KEY`),
       # from which mcp-oauth derives the key that seals the requestState of
-      # the credential page's URL elicitation. Required with
-      # `credentials.apiURL`.
+      # the credential page's URL elicitation. Empty: the chart generates the
+      # key with helm-mcp-lib in `<fullname>-oauth-encryption-key`, entry
+      # `encryption-key`, reuses it on every upgrade and keeps it on
+      # uninstall; the pods carry its checksum, so every replica restarts
+      # together on a new key. An offline render (`helm template`) carries no
+      # key: name a Secret of your own where manifests are rendered offline.
       name: ""
       key: encryption-key
 
@@ -104,8 +111,9 @@ credentials:
   # -- Base URL of credential-api's manager API, normally its in-cluster
   # Service: where a person enters a connector's key (an API key, or an OAuth
   # client's ID and secret) on credential-api's own page. Empty: a connector
-  # names an existing Secret only. Needs `oauth.enabled` with
-  # `oauth.encryptionKey`, and connector-manager's ServiceAccount bound to
+  # names an existing Secret only. Needs `oauth.enabled`, whose
+  # `oauth.encryptionKey` (generated unless a Secret is named) seals the
+  # page's requestState, and connector-manager's ServiceAccount bound to
   # credential-api's `credential-api:manager` ClusterRole by a RoleBinding in
   # each namespace it writes connectors' keys in.
   apiURL: ""

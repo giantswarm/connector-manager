@@ -12,9 +12,6 @@ global:
 oauth:
   resourceServer:
     authorizationServers: [https://dex.example.test]
-  encryptionKey:
-    secretKeyRef:
-      name: connector-manager-oauth
 credentials:
   apiURL: http://credential-api.agent-platform.svc:8080
 muster:

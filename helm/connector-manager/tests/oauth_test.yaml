@@ -72,12 +72,22 @@ tests:
           path: spec.template.spec.securityContext.fsGroup
           value: 1000
 
-  - it: refuses credential-api without this server's own key, which seals the URL elicitation's requestState
+  - it: serves credential-api with the key the chart generates when no Secret is named
     set:
       oauth.encryptionKey.secretKeyRef.name: ""
     asserts:
-      - failedTemplate:
-          errorPattern: credentials.apiURL requires oauth.encryptionKey.secretKeyRef.name
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OAUTH_ENCRYPTION_KEY_FILE, value: /etc/mcp-oauth/encryption-key}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: oauth
+            projected:
+              defaultMode: 0440
+              sources:
+                - secret: {name: dex-ca, items: [{key: ca.crt, path: openid-provider-ca.crt}]}
+                - secret: {name: connector-manager-oauth-encryption-key, items: [{key: encryption-key, path: encryption-key}]}
 
   - it: refuses a required audience muster's forwarded token carries but the derived trusted issuer does not accept
     set:
