@@ -52,13 +52,17 @@ func TestToolDescriptionBudgets(t *testing.T) {
 }
 
 // TestToolAnnotations: the reads say they change nothing, every write says it
-// writes. muster and clients decide from these hints whether to ask.
+// writes. muster and clients decide from these hints whether to ask. Every
+// tool takes organization and public, and none namespace.
 func TestToolAnnotations(t *testing.T) {
 	reads := []string{ToolListConnectors, ToolGetConnector}
 	registered := docsServer().ListTools()
 	require.Len(t, registered, len(ToolNames()))
 	for _, name := range ToolNames() {
 		tool := registered[name].Tool
+		assert.Contains(t, tool.InputSchema.Properties, argOrganization, name)
+		assert.Contains(t, tool.InputSchema.Properties, argPublic, name)
+		assert.NotContains(t, tool.InputSchema.Properties, argNamespace, name)
 		read := slices.Contains(reads, name)
 		assert.Equal(t, mcp.ToBoolPtr(read), tool.Annotations.ReadOnlyHint, name)
 		if read {
@@ -67,7 +71,6 @@ func TestToolAnnotations(t *testing.T) {
 		}
 		assert.Contains(t, tool.InputSchema.Properties, argDryRun, name)
 		assert.Contains(t, tool.InputSchema.Properties, argMode, name)
-		assert.Contains(t, tool.InputSchema.Properties, argNamespace, name)
 	}
 }
 

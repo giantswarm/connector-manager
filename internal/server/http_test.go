@@ -23,7 +23,7 @@ import (
 // MCP listener no REST, so the network policy that admits muster alone to
 // the MCP port holds for the MCP tools.
 func TestListenersKeepRESTAndMCPApart(t *testing.T) {
-	svc := service.New(nil, service.Config{DefaultNamespace: "agent-platform"}, nil)
+	svc := service.New(nil, service.Config{MusterNamespace: "agent-platform"}, nil)
 	srv, err := New(Config{Addr: "127.0.0.1:0", MCPAddr: "127.0.0.1:0", MCPPath: "/mcp"}, svc, api.NewMCPServer(svc, buildinfo.Info{Version: "test"}), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.NoError(t, err)
 

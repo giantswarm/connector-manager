@@ -50,14 +50,20 @@ import (
 )
 
 // The installation of the access tests: muster's namespace, applied from git
-// by the Kustomization flux; an organization namespace muster serves through
-// its namespace selector; a namespace it does not serve.
+// by the Kustomization flux; the Platform public namespace; the organization
+// acme's namespace and public namespace, beta's public namespace, and git's
+// namespace, applied from git by flux. muster serves the organizations'
+// namespaces through its namespace selector.
 const (
-	platformNS = "agent-platform"
-	orgNS      = "org-acme"
-	gitOrgNS   = "org-git"
-	unservedNS = "elsewhere"
-	orgLabel   = "agent-platform.giantswarm.io/organization"
+	platformNS   = "agent-platform"
+	publicNS     = "public-agents"
+	acme         = "acme"
+	orgNS        = "org-acme"
+	orgPublicNS  = "public-agents-acme"
+	beta         = "beta"
+	betaPublicNS = "public-agents-beta"
+	gitOrg       = "git"
+	gitOrgNS     = "org-git"
 )
 
 // hostedCredential is the credential in the URL of a GitRepository on a host
@@ -97,6 +103,7 @@ func (e envClients) Caller(ctx context.Context) (*kube.Clients, error) {
 type harness struct {
 	t       *testing.T
 	ctx     context.Context
+	cfg     service.Config
 	svc     *service.Service
 	admin   dynamic.Interface
 	typed   kubernetes.Interface
@@ -124,26 +131,13 @@ func TestEnvtestConnectors(t *testing.T) {
 	}
 	h := newHarness(t)
 
-	t.Run("an outsider gets the same refusal for an existing connector, a missing one and a missing namespace", func(t *testing.T) {
+	t.Run("an outsider gets the same refusal for an existing Public connector and a missing one", func(t *testing.T) {
 		for _, tool := range []string{ToolGetConnector, ToolUpdateConnector, ToolSetConnectorApproval, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector} {
-			args := func(ns, name string) map[string]any {
-				a := map[string]any{"namespace": ns, "name": name}
-				switch tool {
-				case ToolUpdateConnector:
-					a["spec"] = map[string]any{"type": "streamable-http", "url": "https://mcp.example.com/mcp"}
-				case ToolSetConnectorApproval:
-					a["preset"] = "allow-all"
-				}
-				return a
-			}
-			existing, isErr := h.tool("outsider", tool, args(platformNS, "existing"))
+			existing, isErr := h.tool("outsider", tool, callArgs(tool, "existing", nil))
 			require.True(t, isErr, existing)
 			assert.True(t, strings.HasPrefix(existing, "forbidden: "), existing)
-			missing, _ := h.tool("outsider", tool, args(platformNS, "no-such-connector"))
+			missing, _ := h.tool("outsider", tool, callArgs(tool, "no-such-connector", nil))
 			assert.Equal(t, existing, missing, "%s: a missing connector answers as an existing one", tool)
-			// The namespace differs, so its name does; the rest is the same.
-			gone, _ := h.tool("outsider", tool, args("no-such-namespace", "existing"))
-			assert.Equal(t, strings.ReplaceAll(existing, platformNS, "no-such-namespace"), gone, "%s: a missing namespace answers as an existing one", tool)
 		}
 		created, isErr := h.tool("outsider", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "sneaky", "spec": plainSpec()})
 		require.True(t, isErr)
@@ -152,6 +146,8 @@ func TestEnvtestConnectors(t *testing.T) {
 		after := h.get(platformNS, "existing")
 		assert.NotEqual(t, true, after.Object["spec"].(map[string]any)["suspended"], "nothing was written")
 	})
+
+	testOwners(t, h)
 
 	t.Run("a viewer reads connectors with header values hidden and may not write", func(t *testing.T) {
 		text, isErr := h.tool("viewer", ToolGetConnector, map[string]any{"name": "existing"})
@@ -235,8 +231,6 @@ func TestEnvtestConnectors(t *testing.T) {
 		h.assertAbsent(platformNS, "rest-made")
 		status, body = h.call("outsider", http.MethodGet, "/api/v1/connectors/rest-made", nil)
 		assert.Equal(t, http.StatusForbidden, status, string(body))
-		status, body = h.call("editor", http.MethodGet, "/api/v1/connectors?namespace="+unservedNS, nil)
-		assert.Equal(t, http.StatusUnprocessableEntity, status, string(body))
 	})
 
 	t.Run("existing Secret references: one the person may get is admitted, another refused in both modes, and a delete leaves the Secret", func(t *testing.T) {
@@ -274,22 +268,13 @@ func TestEnvtestConnectors(t *testing.T) {
 		h.assertAbsent(platformNS, "leaky")
 	})
 
-	t.Run("a namespace muster does not serve, or that is missing, is refused before anything is written", func(t *testing.T) {
-		for _, ns := range []string{unservedNS, "no-such-namespace"} {
-			text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "stray", "namespace": ns, "spec": plainSpec()})
-			require.True(t, isErr)
-			assert.True(t, strings.HasPrefix(text, "namespace_not_served: "), text)
-		}
-		h.assertAbsent(unservedNS, "stray")
-	})
-
-	t.Run("with organizations on, an organization admin writes in the organization's namespace only", func(t *testing.T) {
-		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "team", "namespace": orgNS, "spec": plainSpec()})
+	t.Run("an organization admin writes in the organization's namespace only", func(t *testing.T) {
+		text, isErr := h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "team", "organization": acme, "spec": plainSpec()})
 		require.False(t, isErr, text)
 		h.get(orgNS, "team")
 		text, isErr = h.tool("orgadmin", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "team", "spec": plainSpec()})
 		require.True(t, isErr)
-		assert.True(t, strings.HasPrefix(text, "forbidden: "), text)
+		assert.Equal(t, "forbidden: you may not create connectors (mcpservers.muster.giantswarm.io) in namespace agent-platform", text)
 	})
 
 	t.Run("a live edit of a connector managed in git is refused, and mode commit changes it in its repository", func(t *testing.T) {
@@ -555,7 +540,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		require.True(t, isErr, text)
 		assert.Equal(t, "invalid_request: "+applied+": Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", text)
 
-		text, isErr = h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "new", "namespace": "org-oci", "spec": plainSpec(), "mode": service.ModeCommit})
+		text, isErr = h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "new", "organization": "oci", "spec": plainSpec(), "mode": service.ModeCommit})
 		require.True(t, isErr, text)
 		assert.Equal(t, "invalid_request: Namespace org-oci is applied by the Flux Kustomization flux-system/oci from the OCIRepository flux-system/apps, which is not a git source: Flux applies it from there, so a file in a GitHub repository would not be applied. Change it in that source; nothing was written", text)
 		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
@@ -620,7 +605,8 @@ func TestEnvtestConnectors(t *testing.T) {
 			{"org-remote", "invalid_request: namespace org-remote is not applied from git", "Kustomization flux-system/remote, named by the labels of Namespace org-remote, applies to another cluster (spec.kubeConfig)"},
 		} {
 			t.Run(row.namespace, func(t *testing.T) {
-				text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "new", "namespace": row.namespace, "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": true})
+				organization := strings.TrimPrefix(row.namespace, "org-")
+				text, isErr := h.tool("cluster-editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "new", "organization": organization, "spec": plainSpec(), "mode": service.ModeCommit, "dryRun": true})
 				require.True(t, isErr, text)
 				assert.True(t, strings.HasPrefix(text, row.prefix), text)
 				assert.Contains(t, text, row.reason)
@@ -927,7 +913,7 @@ func newHarness(t *testing.T) *harness {
 	h.seedCluster()
 	clients := envClients{users: map[string]*kube.Clients{}}
 	for name, groups := range map[string][]string{
-		"outsider": nil, "viewer": nil, "editor": nil, "orgadmin": nil, "orgeditor": nil, "gitadmin": nil, "cluster-editor": nil, "connector-manager": nil,
+		"outsider": nil, "viewer": nil, "editor": nil, "orgadmin": nil, "orgeditor": nil, "orgowner": nil, "everyone": nil, "gitadmin": nil, "cluster-editor": nil, "connector-manager": nil,
 	} {
 		user, err := env.AddUser(envtest.User{Name: name, Groups: groups}, cfg)
 		require.NoError(t, err)
@@ -978,9 +964,11 @@ func newHarness(t *testing.T) *harness {
 		func(context.Context) (*gitops.GitHubUserAccessToken, error) {
 			return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
 		}, clients.own.Dynamic)
-	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: orgLabel, Operator: metav1.LabelSelectorOpExists}}})
+	selector, err := metav1.LabelSelectorAsSelector(&metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: service.OrganizationLabel, Operator: metav1.LabelSelectorOpExists}}})
 	require.NoError(t, err)
-	svc := service.New(clients, service.Config{DefaultNamespace: platformNS, NamespaceSelector: selector}, slog.New(slog.NewJSONHandler(h.logs, nil))).WithCommitter(committer)
+	// Before the Change-over: new Public connectors go to muster's namespace.
+	h.cfg = service.Config{MusterNamespace: platformNS, NamespaceSelector: selector}
+	svc := service.New(clients, h.cfg, slog.New(slog.NewJSONHandler(h.logs, nil))).WithCommitter(committer)
 	h.svc = svc
 	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"}, WithElicitor(newTestElicitor(t)))
 	mux := http.NewServeMux()
@@ -988,6 +976,27 @@ func newHarness(t *testing.T) *harness {
 	h.rest = mux
 	h.waitForPolicy()
 	return h
+}
+
+// with is h with the tools of a service of cfg, on the same cluster: an
+// installation configured otherwise, without commit mode.
+func (h *harness) with(cfg service.Config) *harness {
+	other := *h
+	other.cfg = cfg
+	other.svc = service.New(h.clients, cfg, slog.New(slog.NewJSONHandler(h.logs, nil)))
+	other.mcp = NewMCPServer(other.svc, buildinfo.Info{Version: "test"})
+	mux := http.NewServeMux()
+	NewREST(other.svc, nil).Register(mux)
+	other.rest = mux
+	return &other
+}
+
+// changedOver is h on an installation whose Change-over is on: new Public
+// connectors go to the Platform public namespace.
+func (h *harness) changedOver() *harness {
+	cfg := h.cfg
+	cfg.PublicNamespace = publicNS
+	return h.with(cfg)
 }
 
 // newTestElicitor seals requestState with a key made for the run, as the
@@ -1016,27 +1025,45 @@ func clientsOf(t *testing.T, cfg *rest.Config) *kube.Clients {
 	return &kube.Clients{Dynamic: dyn, Clientset: cs, Discovery: disc}
 }
 
-// seedCluster writes the installation: namespaces, Secrets, roles, Flux
-// objects and connectors.
+// seedCluster writes the installation: Organizations, namespaces, Secrets,
+// roles, Flux objects and connectors.
 func (h *harness) seedCluster() {
 	t := h.t
-	// The organization namespaces of the resolver's other answers, each
-	// applied by the Kustomization of its name (seeded below).
-	fluxOrg := func(kustomization string) map[string]string {
-		return map[string]string{orgLabel: kustomization, gitops.LabelKustomizeName: kustomization, gitops.LabelKustomizeNamespace: "flux-system"}
-	}
-	for name, nsLabels := range map[string]map[string]string{
+	// The organizations, as agent-platform-operator reports and labels their
+	// namespaces. The organization namespaces of the resolver's other answers
+	// are each applied by the Kustomization of its organization's name
+	// (seeded below).
+	nsLabels := map[string]map[string]string{
 		platformNS:    {gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"},
-		orgNS:         {orgLabel: "acme"},
-		gitOrgNS:      {orgLabel: "git", gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"},
-		unservedNS:    nil,
+		publicNS:      nil,
 		"flux-system": nil,
-		"org-pending": fluxOrg("pending"),
-		"org-oci":     fluxOrg("oci"),
-		"org-moving":  fluxOrg("moving"),
-		"org-remote":  fluxOrg("remote"),
+	}
+	flux := map[string]string{gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"}
+	for _, org := range []struct {
+		name, namespace, public string
+		flux                    map[string]string
+	}{
+		{name: acme, namespace: orgNS, public: orgPublicNS},
+		{name: beta, namespace: "org-beta", public: betaPublicNS},
+		{name: gitOrg, namespace: gitOrgNS, flux: flux},
+		{name: "pending", namespace: "org-pending", flux: map[string]string{gitops.LabelKustomizeName: "pending", gitops.LabelKustomizeNamespace: "flux-system"}},
+		{name: "oci", namespace: "org-oci", flux: map[string]string{gitops.LabelKustomizeName: "oci", gitops.LabelKustomizeNamespace: "flux-system"}},
+		{name: "moving", namespace: "org-moving", flux: map[string]string{gitops.LabelKustomizeName: "moving", gitops.LabelKustomizeNamespace: "flux-system"}},
+		{name: "remote", namespace: "org-remote", flux: map[string]string{gitops.LabelKustomizeName: "remote", gitops.LabelKustomizeNamespace: "flux-system"}},
 	} {
-		_, err := h.typed.CoreV1().Namespaces().Create(h.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: nsLabels}}, metav1.CreateOptions{})
+		uid := h.organization(org.name, org.namespace, org.public)
+		labels := map[string]string{service.OrganizationLabel: org.name, service.OrganizationUIDLabel: uid}
+		maps.Copy(labels, org.flux)
+		nsLabels[org.namespace] = labels
+		if org.public != "" {
+			nsLabels[org.public] = map[string]string{service.OrganizationLabel: org.name, service.OrganizationUIDLabel: uid, service.SpaceLabel: service.SpacePublic}
+		}
+	}
+	// stale reports namespaces the operator keeps for others: acme's, and as
+	// its public namespace beta's own namespace.
+	h.organization("stale", orgNS, "org-beta")
+	for name, labels := range nsLabels {
+		_, err := h.typed.CoreV1().Namespaces().Create(h.ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}, metav1.CreateOptions{})
 		require.NoError(t, err)
 	}
 	for _, name := range []string{"kagi-key", "other-secret"} {
@@ -1060,8 +1087,12 @@ func (h *harness) seedCluster() {
 	// An organization editor's: connectors only.
 	clusterRole("mcpserver-writer", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"create", "update", "patch", "delete"}})
 	clusterRole("kagi-key-reader", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"kagi-key"}, Verbs: []string{"get"}})
-	// connector-manager's own: namespaces and Flux objects, read only.
+	// The rights on acme's Organization of one who manages it.
+	clusterRole("acme-owner", rbacv1.PolicyRule{APIGroups: []string{service.OrganizationGVR.Group}, Resources: []string{service.OrganizationGVR.Resource}, ResourceNames: []string{acme}, Verbs: []string{"get", "update"}})
+	// connector-manager's own: Organizations, namespaces and Flux objects,
+	// read only, as its chart grants them.
 	clusterRole("connector-manager", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "list"}},
+		rbacv1.PolicyRule{APIGroups: []string{service.OrganizationGVR.Group}, Resources: []string{service.OrganizationGVR.Resource}, Verbs: []string{"get"}},
 		rbacv1.PolicyRule{APIGroups: []string{kustomizationGVR.Group}, Resources: []string{kustomizationGVR.Resource}, Verbs: []string{"get"}},
 		rbacv1.PolicyRule{APIGroups: []string{gitRepositoryGVR.Group}, Resources: []string{gitRepositoryGVR.Resource}, Verbs: []string{"get"}})
 	bind := func(ns, user, role string) {
@@ -1079,11 +1110,15 @@ func (h *harness) seedCluster() {
 	bind(platformNS, "editor", "mcpserver-viewer")
 	bind(platformNS, "editor", "mcpserver-editor")
 	bind(platformNS, "editor", "kagi-key-reader")
-	bind(unservedNS, "editor", "mcpserver-viewer")
-	bind(unservedNS, "editor", "mcpserver-editor")
+	bind(publicNS, "editor", "mcpserver-viewer")
+	bind(publicNS, "editor", "mcpserver-editor")
 	bind(orgNS, "orgadmin", "mcpserver-viewer")
 	bind(orgNS, "orgadmin", "mcpserver-editor")
 	bind(orgNS, "orgadmin", "secret-writer")
+	bind(orgPublicNS, "orgadmin", "mcpserver-viewer")
+	bind(orgPublicNS, "orgadmin", "mcpserver-editor")
+	bind(betaPublicNS, "everyone", "mcpserver-viewer")
+	bind("", "orgowner", "acme-owner")
 	bind(orgNS, "orgeditor", "mcpserver-viewer")
 	bind(orgNS, "orgeditor", "mcpserver-writer")
 	bind(gitOrgNS, "gitadmin", "mcpserver-viewer")
@@ -1195,27 +1230,44 @@ func (h *harness) seedCluster() {
 		"metadata": map[string]any{"name": "existing"},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://ops.example.com/mcp", "headers": map[string]any{"X-Muster-Toolset": "ops-tools"}},
 	})
+	// A Platform server; a name in both places of the Public connectors;
+	// one Public connector not moved yet and one moved; one name in acme's
+	// namespace and in beta's public namespace.
+	for _, namespace := range []string{platformNS, orgNS} {
+		h.apply(connector.GVR, namespace, map[string]any{
+			"metadata": map[string]any{"name": "kubernetes", "labels": map[string]any{connector.ToolGroupLabel: "kubernetes"}},
+			"spec":     map[string]any{"type": "streamable-http", "url": "https://kubernetes.example.com/mcp"},
+		})
+	}
+	for _, at := range []struct{ namespace, name string }{
+		{platformNS, "twin"}, {publicNS, "twin"}, {platformNS, "not-moved"}, {publicNS, "relocated"}, {orgNS, "shared"}, {betaPublicNS, "shared"}, {orgPublicNS, "acme-public"},
+	} {
+		h.apply(connector.GVR, at.namespace, map[string]any{
+			"metadata": map[string]any{"name": at.name},
+			"spec":     map[string]any{"type": "streamable-http", "url": "https://" + at.namespace + "." + at.name + ".example.com/mcp"},
+		})
+	}
 	h.apply(connector.GVR, platformNS, map[string]any{
 		"metadata": map[string]any{"name": "legacy"},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://legacy.example.com/mcp", "headers": map[string]any{"X-Extra": "Bearer s3cret-live"}},
 	})
-	flux := func(name string) map[string]any {
+	fluxLabels := func(name string) map[string]any {
 		return map[string]any{gitops.LabelKustomizeName: name, gitops.LabelKustomizeNamespace: "flux-system"}
 	}
 	h.apply(connector.GVR, platformNS, map[string]any{
-		"metadata": map[string]any{"name": "git-managed", "labels": flux("flux")},
+		"metadata": map[string]any{"name": "git-managed", "labels": fluxLabels("flux")},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://git.example.com/mcp"},
 	})
 	h.apply(connector.GVR, platformNS, map[string]any{
-		"metadata": map[string]any{"name": "git-secrets", "labels": flux("flux")},
+		"metadata": map[string]any{"name": "git-secrets", "labels": fluxLabels("flux")},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://git.example.com/mcp"},
 	})
 	h.apply(connector.GVR, gitOrgNS, map[string]any{
-		"metadata": map[string]any{"name": "ledger", "labels": flux("flux")},
+		"metadata": map[string]any{"name": "ledger", "labels": fluxLabels("flux")},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://ledger.example.com/mcp"},
 	})
 	h.apply(connector.GVR, platformNS, map[string]any{
-		"metadata": map[string]any{"name": "forged", "labels": flux("forged")},
+		"metadata": map[string]any{"name": "forged", "labels": fluxLabels("forged")},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://forged.example.com/mcp"},
 	})
 	// Connectors labelled by the Kustomizations of the resolver's other
@@ -1228,7 +1280,7 @@ func (h *harness) seedCluster() {
 		"drifted": "flux", "misfiled": "flux", "doubled": "flux", "broken": "flux", "templated": "flux", "pinned": "pinned",
 	} {
 		h.apply(connector.GVR, platformNS, map[string]any{
-			"metadata": map[string]any{"name": name, "labels": flux(kustomization)},
+			"metadata": map[string]any{"name": name, "labels": fluxLabels(kustomization)},
 			"spec":     map[string]any{"type": "streamable-http", "url": "https://" + name + ".example.com/mcp"},
 		})
 	}
@@ -1239,6 +1291,30 @@ func (h *harness) seedCluster() {
 	for _, file := range files {
 		h.applyPolicies(file)
 	}
+}
+
+// organization creates the Organization name with the Agent Platform on,
+// reporting namespace and, unless empty, publicNamespace in its status as
+// agent-platform-operator does, and answers its UID.
+func (h *harness) organization(name, namespace, publicNamespace string) string {
+	t := h.t
+	org := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"capabilities": map[string]any{"agentPlatform": map[string]any{"enabled": true}}},
+	}}
+	org.SetGroupVersionKind(service.OrganizationGVR.GroupVersion().WithKind("Organization"))
+	org.SetName(name)
+	created, err := h.admin.Resource(service.OrganizationGVR).Create(h.ctx, org, metav1.CreateOptions{})
+	require.NoError(t, err)
+	status := map[string]any{"namespaces": []any{map[string]any{"name": namespace, "capability": "agentPlatform"}}}
+	if publicNamespace != "" {
+		status["capabilities"] = map[string]any{"agentPlatform": map[string]any{"publicNamespace": publicNamespace}}
+	}
+	created.Object["status"] = status
+	reported, err := h.admin.Resource(service.OrganizationGVR).UpdateStatus(h.ctx, created, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	kept, _, _ := unstructured.NestedString(reported.Object, "status", "capabilities", "agentPlatform", "publicNamespace")
+	require.Equal(t, publicNamespace, kept, "the CRD keeps the public namespace")
+	return string(created.GetUID())
 }
 
 // applyPolicies creates the admission policies and bindings of file.

@@ -35,7 +35,7 @@ func (unauthenticated) Caller(context.Context) (*kube.Clients, error) {
 // carried.
 func TestRESTRefusals(t *testing.T) {
 	mux := http.NewServeMux()
-	NewREST(service.New(unauthenticated{}, service.Config{DefaultNamespace: "agent-platform"}, nil), nil).Register(mux)
+	NewREST(service.New(unauthenticated{}, service.Config{MusterNamespace: "agent-platform"}, nil), nil).Register(mux)
 	const sentinel = "SENTINEL-VALUE"
 	for name, tc := range map[string]struct {
 		method, path, body string

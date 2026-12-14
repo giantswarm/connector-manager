@@ -30,7 +30,7 @@ spec:
         {{- include "labels.common" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "connector-manager.serviceAccountName" . }}
-      {{- /* The ServiceAccount reads namespaces and Flux objects. */}}
+      {{- /* The ServiceAccount reads Organizations, namespaces and Flux objects. */}}
       automountServiceAccountToken: true
       securityContext:
         {{- include "helm-mcp-lib.podSecurityContext" . | nindent 8 }}
@@ -46,6 +46,9 @@ spec:
             - --mcp-listen=:{{ .Values.service.mcpPort }}
             - --mcp-path={{ .Values.mcp.path }}
             - --namespace={{ include "connector-manager.musterNamespace" . }}
+            {{- with .Values.namespaces.public }}
+            - --public-namespace={{ . }}
+            {{- end }}
             {{- /* {} selects every namespace: only null selects none. */}}
             {{- if not (kindIs "invalid" .Values.namespaces.selector) }}
             - --namespace-selector={{ toJson .Values.namespaces.selector }}

@@ -44,16 +44,17 @@ func ToolNames() []string {
 }
 
 const (
-	argNamespace = "namespace"
-	argName      = "name"
-	argSpec      = "spec"
-	argDryRun    = "dryRun"
-	argMode      = "mode"
-	argSuspended = "suspended"
-	argPreset    = "preset"
-	argApproval  = "approval"
-	argTools     = "tools"
-	argIfMatch   = "ifMatch"
+	argOrganization = "organization"
+	argPublic       = "public"
+	argName         = "name"
+	argSpec         = "spec"
+	argDryRun       = "dryRun"
+	argMode         = "mode"
+	argSuspended    = "suspended"
+	argPreset       = "preset"
+	argApproval     = "approval"
+	argTools        = "tools"
+	argIfMatch      = "ifMatch"
 )
 
 // specDescription is the spec argument's description.
@@ -100,8 +101,16 @@ func write(destructive, idempotent bool) mcp.ToolOption {
 	}
 }
 
-func namespaceArg() mcp.ToolOption {
-	return mcp.WithString(argNamespace, mcp.Description("Namespace of the connector; default: muster's namespace"))
+// argNamespace is the argument no tool takes any more: a call that still
+// sends it is refused, never acted on as the platform's Public connectors.
+const argNamespace = "namespace"
+
+// ownerArgs are the organization and public arguments of every tool.
+func ownerArgs() mcp.ToolOption {
+	return func(t *mcp.Tool) {
+		mcp.WithString(argOrganization, mcp.Description("The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"))(t)
+		mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace, shared with every person, in place of its own (default false)"))(t)
+	}
 }
 
 func nameArg() mcp.ToolOption {
@@ -167,23 +176,23 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 	)...)
 
 	s.AddTool(mcp.NewTool(ToolListConnectors,
-		tooldescmcpgo.Describe("List the connectors of a namespace, with their configuration and muster's status.",
+		tooldescmcpgo.Describe("List an organization's connectors, or the platform's Public connectors, with their configuration and muster's status.",
 			"Header values are hidden. managedInGit names the Flux Kustomization of a connector managed in git."),
-		namespaceArg(),
+		ownerArgs(),
 		readOnly(),
 	), t.list)
 
 	s.AddTool(mcp.NewTool(ToolGetConnector,
 		tooldescmcpgo.Describe("Get one connector's configuration and muster's status.",
 			"Header values are hidden; update_connector keeps a header sent back as (hidden)."),
-		nameArg(), namespaceArg(),
+		nameArg(), ownerArgs(),
 		readOnly(),
 	), t.get)
 
 	s.AddTool(mcp.NewTool(ToolCreateConnector,
 		tooldescmcpgo.Describe("Create a connector: a muster MCPServer, written as you.",
 			"Needs preset or approval. spec.autoStart is true when left out; false waits for restart_connector. "+specKinds),
-		nameArg(), namespaceArg(),
+		nameArg(), ownerArgs(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
 		approvalArgs("A preset: "+presets()+"; a new connector lists no tools, so only its rule is written"),
 		requestIDArg(),
@@ -195,7 +204,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		tooldescmcpgo.Describe("Change a connector's spec fields passed, as you; others stay.",
 			"A field passed replaces its whole value; \"\", [] or {} clears it, null removes it (not autoStart). "+
 				"Approval, suspension, restart and a header sent as (hidden) stay. "+specKinds),
-		nameArg(), namespaceArg(),
+		nameArg(), ownerArgs(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
 		ifMatchArg(),
 		requestIDArg(),
@@ -207,7 +216,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		tooldescmcpgo.Describe("Set a connector's approval settings (spec.approval), as you: per tool Allow, Ask or Block, and a rule for the rest.",
 			"muster enforces them: Allow runs, Ask asks a person first, Block hides the tool. Pass approval, or a preset that expands, once, from tools: "+
 				"the connector's tools as muster's catalogue lists them. Without tools only the preset's rule is written."),
-		nameArg(), namespaceArg(),
+		nameArg(), ownerArgs(),
 		approvalArgs("A preset: "+presets()),
 		mcp.WithArray(argTools, mcp.Description("With preset: the connector's tools from muster's catalogue, each {name, annotations}, name without muster's prefix"),
 			mcp.Items(map[string]any{schemaType: schemaObject, "required": []string{argName}, "properties": map[string]any{
@@ -220,7 +229,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolDeleteConnector,
 		tooldescmcpgo.Describe("Delete a connector, as you.", "A Secret the connector names stays."),
-		nameArg(), namespaceArg(),
+		nameArg(), ownerArgs(),
 		writeArgs(commit),
 		write(true, true),
 	), t.deleteConnector)
@@ -228,7 +237,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 	s.AddTool(mcp.NewTool(ToolSuspendConnector,
 		tooldescmcpgo.Describe("Suspend a connector (spec.suspended), or resume it with suspended false.",
 			"muster disconnects a suspended connector."),
-		nameArg(), namespaceArg(),
+		nameArg(), ownerArgs(),
 		mcp.WithBoolean(argSuspended, mcp.DefaultBool(true), mcp.Description("true (default) suspends, false resumes")),
 		writeArgs(commit),
 		write(true, true),
@@ -236,7 +245,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolRestartConnector,
 		tooldescmcpgo.Describe("Ask muster to reconnect a connector (spec.restartRequestedAt).", ""),
-		nameArg(), namespaceArg(),
+		nameArg(), ownerArgs(),
 		writeArgs(commit),
 		write(false, false),
 	), t.restart)
@@ -245,11 +254,11 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 }
 
 func (t *tools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	namespace, err := stringArg(req, argNamespace)
+	owner, err := ownerOf(req)
 	if err != nil {
 		return errResult(err), nil
 	}
-	connectors, err := t.svc.List(ctx, namespace)
+	connectors, err := t.svc.List(ctx, owner)
 	if err != nil {
 		return errResult(err), nil
 	}
@@ -261,7 +270,7 @@ func (t *tools) get(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	if err != nil {
 		return errResult(err), nil
 	}
-	c, err := t.svc.Get(ctx, w.Namespace, w.Name)
+	c, err := t.svc.Get(ctx, w.Owner, w.Name)
 	if err != nil {
 		return errResult(err), nil
 	}
@@ -334,7 +343,7 @@ func (t *tools) restart(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 func writeOf(req mcp.CallToolRequest) (service.Write, error) {
 	var w service.Write
 	var err error
-	if w.Namespace, err = stringArg(req, argNamespace); err != nil {
+	if w.Owner, err = ownerOf(req); err != nil {
 		return w, err
 	}
 	if w.Name, err = stringArg(req, argName); err != nil {
@@ -346,6 +355,25 @@ func writeOf(req mcp.CallToolRequest) (service.Write, error) {
 	w.DryRun, err = boolArg(req, argDryRun, false)
 	return w, err
 }
+
+// ownerOf reads a call's organization and public. A call that sends
+// namespace, which no tool takes any more, is refused.
+func ownerOf(req mcp.CallToolRequest) (service.Owner, error) {
+	var o service.Owner
+	var err error
+	if _, ok := req.GetArguments()[argNamespace]; ok {
+		return o, errNamespaceArgument
+	}
+	if o.Organization, err = stringArg(req, argOrganization); err != nil {
+		return o, err
+	}
+	o.Public, err = boolArg(req, argPublic, false)
+	return o, err
+}
+
+// errNamespaceArgument refuses the namespace argument of a client of an
+// earlier release.
+var errNamespaceArgument = fmt.Errorf("%w: namespace is not taken: name the organization (organization, and public for its public namespace), or leave both out for the platform's Public connectors", apperr.ErrInvalid)
 
 func writeWithSpec(req mcp.CallToolRequest) (service.Write, connector.Spec, error) {
 	w, err := writeOf(req)

@@ -8,7 +8,8 @@ import "errors"
 var (
 	// ErrInvalid is a request the caller can correct.
 	ErrInvalid = errors.New("invalid request")
-	// ErrNotFound is a connector that does not exist.
+	// ErrNotFound is a connector that does not exist, or an organization
+	// that does not exist or the caller is not admitted to.
 	ErrNotFound = errors.New("not found")
 	// ErrForbidden is a caller whose permissions do not allow the call.
 	ErrForbidden = errors.New("forbidden")
@@ -20,8 +21,7 @@ var (
 	ErrPreconditionFailed = errors.New("precondition failed")
 	// ErrGitOpsOwned is a live write on a connector Flux applies from git.
 	ErrGitOpsOwned = errors.New("gitops_owned")
-	// ErrNotServed is a namespace muster does not serve, or one that does
-	// not exist.
+	// ErrNotServed is an organization namespace muster does not serve.
 	ErrNotServed = errors.New("namespace not served")
 	// ErrUnsupported is a call this installation does not offer, such as
 	// commit mode without a GitHub token exchange.

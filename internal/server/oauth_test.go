@@ -98,7 +98,7 @@ current-context: test
 	require.NoError(t, err)
 
 	log := slog.New(slog.DiscardHandler)
-	svc := service.New(clients, service.Config{DefaultNamespace: platformNS}, log)
+	svc := service.New(clients, service.Config{MusterNamespace: platformNS}, log)
 	srv, err := New(Config{Addr: "127.0.0.1:0", MCPAddr: "127.0.0.1:0", MCPPath: "/mcp", OAuth: &OAuthConfig{Settings: settings}},
 		svc, api.NewMCPServer(svc, buildinfo.Info{Version: "test"}), log)
 	require.NoError(t, err)

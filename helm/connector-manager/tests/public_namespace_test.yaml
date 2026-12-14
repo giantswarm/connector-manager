@@ -1,0 +1,31 @@
+suite: the Public connectors' places
+templates:
+  - templates/deployment.yaml
+release:
+  name: connector-manager
+  namespace: agent-platform
+set:
+  global:
+    domain: example.test
+    identity:
+      issuerUrl: https://dex.example.test
+      clientId: agent-platform
+  oauth:
+    resourceServer:
+      authorizationServers: [https://dex.example.test]
+tests:
+  - it: sends new Public connectors to muster's namespace without namespaces.public
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --namespace=agent-platform
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --public-namespace=public-agents
+  - it: sends new Public connectors to the Platform public namespace with namespaces.public
+    set:
+      namespaces.public: public-agents
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --public-namespace=public-agents

@@ -757,14 +757,18 @@
             "properties": {
                 "default": {
                     "type": "string",
-                    "description": "muster's namespace, where a call that names no namespace acts and where the registration goes. Empty is the release namespace."
+                    "description": "muster's namespace, a place of the platform's Public connectors (the tools without `organization`), and where the registration goes. Empty is the release namespace."
+                },
+                "public": {
+                    "type": "string",
+                    "description": "The Platform public namespace (`public-agents`) once the installation's Change-over is on: new Public connectors go there, except one that forwards the person's identity, which goes to muster's namespace. Public connectors are found in either place. Empty: new Public connectors go to muster's namespace."
                 },
                 "selector": {
                     "type": [
                         "object",
                         "null"
                     ],
-                    "description": "muster's `mcpServerNamespaceSelector`: the other namespaces whose connectors muster serves, as a label selector (matchLabels, matchExpressions). null: none (organizations off); `{}`: every namespace. Keep it equal to muster's, or the two disagree on what is served.",
+                    "description": "muster's `mcpServerNamespaceSelector`: the organizations' namespaces whose connectors muster serves, as a label selector (matchLabels, matchExpressions). null: none (organizations off); `{}`: every namespace. Keep it equal to muster's, or the two disagree on what is served.",
                     "additionalProperties": true
                 }
             }
@@ -892,7 +896,7 @@
             "properties": {
                 "create": {
                     "type": "boolean",
-                    "description": "The ServiceAccount's ClusterRole: read namespaces and Flux Kustomizations and GitRepositories. Nothing else: no connector, no Secret."
+                    "description": "The ServiceAccount's ClusterRole: read Organizations, namespaces and Flux Kustomizations and GitRepositories. Nothing else: no connector, no Secret."
                 }
             }
         },

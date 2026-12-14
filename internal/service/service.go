@@ -3,11 +3,12 @@
 // write is made as the caller; connector-manager's own identity reads
 // namespaces and Flux objects only.
 //
-// Each call checks the caller's permission first, with a self-subject access
-// review that does not depend on whether the namespace or the connector
-// exists: a caller without it gets the same refusal for an existing
-// connector, a missing one and a missing namespace. Then the namespace must be
-// one muster serves, then the call acts as the caller.
+// A call names an organization, and with public its public namespace, or no
+// organization for the platform's Public connectors (place.go). An
+// organization is resolved first, and answers not found to a caller not
+// admitted to it (organization.go). Then the caller's permission is checked
+// with a self-subject access review that does not depend on whether the
+// connector exists, and the call acts as the caller.
 package service
 
 import (
@@ -55,12 +56,16 @@ type Clients interface {
 
 // Config is what the service knows of its installation.
 type Config struct {
-	// DefaultNamespace is muster's namespace, the platform's release
-	// namespace: a call that names no namespace acts there, and muster
-	// always serves it.
-	DefaultNamespace string
-	// NamespaceSelector is muster's mcpServerNamespaceSelector: the other
-	// namespaces whose connectors muster serves. nil: none.
+	// MusterNamespace is muster's namespace, the platform's release
+	// namespace: a place of the platform's Public connectors, which muster
+	// always serves.
+	MusterNamespace string
+	// PublicNamespace is the Platform public namespace, where new Public
+	// connectors go once the installation's Change-over is on. Empty: they
+	// go to muster's namespace.
+	PublicNamespace string
+	// NamespaceSelector is muster's mcpServerNamespaceSelector: the
+	// organizations' namespaces whose connectors muster serves. nil: none.
 	NamespaceSelector labels.Selector
 }
 
@@ -94,6 +99,8 @@ func (s *Service) CommitEnabled() bool { return s.committer != nil }
 // Write identifies one write: the connector, how it lands and whether it is
 // only checked.
 type Write struct {
+	Owner
+	// Namespace is where the write acts: the service sets it from Owner.
 	Namespace string
 	Name      string
 	Mode      string
@@ -127,45 +134,52 @@ type Result struct {
 	Next string `json:"next"`
 }
 
-// List lists the connectors of a namespace.
-func (s *Service) List(ctx context.Context, namespace string) ([]connector.Connector, error) {
-	namespace = s.namespace(namespace)
-	caller, err := s.authorize(ctx, namespace, "", "list")
+// List lists the connectors of an organization, or the platform's Public
+// connectors in each place the caller may list them. Platform servers are
+// left out.
+func (s *Service) List(ctx context.Context, o Owner) ([]connector.Connector, error) {
+	if err := o.check(); err != nil {
+		return nil, err
+	}
+	caller, err := s.clients.Caller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.served(ctx, namespace); err != nil {
+	namespaces, err := s.listNamespaces(ctx, caller, o)
+	if err != nil {
 		return nil, err
 	}
-	list, err := caller.Dynamic.Resource(connector.GVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, kubeError(err, "list connectors in "+namespace)
-	}
-	out := make([]connector.Connector, 0, len(list.Items))
-	for i := range list.Items {
-		c, err := s.view(ctx, &list.Items[i])
+	out := []connector.Connector{}
+	for _, namespace := range namespaces {
+		list, err := caller.Dynamic.Resource(connector.GVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: connector.NotPlatformServer})
 		if err != nil {
-			return nil, err
+			return nil, kubeError(err, "list connectors in "+namespace)
 		}
-		out = append(out, *c)
+		for i := range list.Items {
+			c, err := s.view(ctx, &list.Items[i])
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, *c)
+		}
 	}
 	return out, nil
 }
 
-// Get reads one connector.
-func (s *Service) Get(ctx context.Context, namespace, name string) (*connector.Connector, error) {
+// Get reads one connector of an organization, or one of the platform's
+// Public connectors where it is.
+func (s *Service) Get(ctx context.Context, o Owner, name string) (*connector.Connector, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: name is required", apperr.ErrInvalid)
 	}
-	namespace = s.namespace(namespace)
-	caller, err := s.authorize(ctx, namespace, name, "get")
+	if err := o.check(); err != nil {
+		return nil, err
+	}
+	caller, err := s.clients.Caller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.served(ctx, namespace); err != nil {
-		return nil, err
-	}
-	obj, err := s.read(ctx, caller, namespace, name)
+	obj, err := s.existing(ctx, caller, &Write{Owner: o, Name: name})
 	if err != nil {
 		return nil, err
 	}
@@ -208,11 +222,11 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec, appr
 	if err != nil {
 		return nil, err
 	}
-	caller, err := s.authorize(ctx, w.Namespace, "", "create")
+	caller, err := s.clients.Caller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.served(ctx, w.Namespace); err != nil {
+	if err := s.newNamespace(ctx, caller, &w, spec); err != nil {
 		return nil, err
 	}
 	// The CRD defaults autoStart to false, and muster serves no tool of such
@@ -387,20 +401,19 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	if change == nil {
 		access = "delete"
 	}
-	caller, err := s.authorize(ctx, w.Namespace, w.Name, "get", access)
+	caller, err := s.clients.Caller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.served(ctx, w.Namespace); err != nil {
-		return nil, err
-	}
-	stored, err := s.read(ctx, caller, w.Namespace, w.Name)
+	stored, err := s.existing(ctx, caller, w, access)
 	if err != nil {
 		return nil, err
 	}
-	// The write below keeps the resourceVersion of this read, so a change
-	// made after it is a conflict; ifMatch also refuses one made since the
-	// caller's own read.
+	// The write below is the object of this read, its uid and
+	// resourceVersion, and a delete carries its uid as a precondition: a
+	// change made after it is a conflict, and a connector deleted and
+	// created again under the name in between is not changed. ifMatch also
+	// refuses one made since the caller's own read.
 	if w.IfMatch != "" && w.IfMatch != connector.ETag(stored) {
 		return nil, fmt.Errorf("%w: connector %s/%s has changed since you read it (ifMatch is not its etag now): read it again with get_connector and make your change on what it holds now",
 			apperr.ErrPreconditionFailed, w.Namespace, w.Name)
@@ -553,11 +566,14 @@ func (s *Service) commit(ctx context.Context, w Write, req gitops.Request) (*Res
 	return res, nil
 }
 
-// prepare fills in the default namespace and refuses a write it cannot make.
+// prepare fills in the default mode and refuses a write it cannot make.
 func (s *Service) prepare(w Write) (Write, error) {
-	w.Namespace = s.namespace(w.Namespace)
+	w.Namespace = ""
 	if w.Mode == "" {
 		w.Mode = ModeApply
+	}
+	if err := w.check(); err != nil {
+		return w, err
 	}
 	switch {
 	case w.Name == "":
@@ -579,39 +595,37 @@ func (s *Service) dryRun(w Write) []string {
 	return nil
 }
 
-func (s *Service) namespace(namespace string) string {
-	if namespace == "" {
-		return s.cfg.DefaultNamespace
-	}
-	return namespace
-}
-
 // authorize checks that the caller may use verbs on connectors in namespace
-// (name, when given), before anything is read. The refusal names the verbs and
-// the namespace only, so it is the same whether or not either exists.
-func (s *Service) authorize(ctx context.Context, namespace, name string, verbs ...string) (*kube.Clients, error) {
-	caller, err := s.clients.Caller(ctx)
-	if err != nil {
-		return nil, err
-	}
+// (name, when given), before anything is read there. The refusal names the
+// verbs and the namespace only, so it is the same whether or not the
+// connector exists.
+func (s *Service) authorize(ctx context.Context, caller *kube.Clients, namespace, name string, verbs ...string) error {
 	for _, verb := range verbs {
-		allowed, err := s.review(ctx, caller, namespace, name, verb)
+		allowed, err := s.allowed(ctx, caller, authorizer.AttributesRecord{
+			Namespace: namespace, Verb: verb, APIGroup: connector.GVR.Group, Resource: connector.GVR.Resource, Name: name, ResourceRequest: true,
+		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !allowed {
-			return nil, fmt.Errorf("%w: you may not %s connectors (mcpservers.%s) in namespace %s", apperr.ErrForbidden, strings.Join(verbs, " and "), connector.GVR.Group, namespace)
+			return refusal(namespace, verbs)
 		}
 	}
-	return caller, nil
+	return nil
 }
 
-// review asks the API server whether the caller may use verb on connectors in
-// namespace.
-func (s *Service) review(ctx context.Context, caller *kube.Clients, namespace, name, verb string) (bool, error) {
-	err := toolkitk8s.RequireAllowed(ctx, caller.Authorizer(), authorizer.AttributesRecord{
-		Namespace: namespace, Verb: verb, APIGroup: connector.GVR.Group, Resource: connector.GVR.Resource, Name: name, ResourceRequest: true,
-	})
+// refusal is authorize's answer to a caller who may not use verbs on
+// connectors in namespace.
+func refusal(namespace string, verbs []string) error {
+	return fmt.Errorf("%w: you may not %s connectors (mcpservers.%s) in namespace %s", apperr.ErrForbidden, strings.Join(verbs, " and "), connector.GVR.Group, namespace)
+}
+
+// isForbidden reports whether err is authorize's refusal.
+func isForbidden(err error) bool { return errors.Is(err, apperr.ErrForbidden) }
+
+// allowed asks the API server whether the caller may make the request attrs.
+func (s *Service) allowed(ctx context.Context, caller *kube.Clients, attrs authorizer.AttributesRecord) (bool, error) {
+	err := toolkitk8s.RequireAllowed(ctx, caller.Authorizer(), attrs)
 	if apierrors.IsForbidden(err) {
 		return false, nil
 	}
@@ -619,25 +633,6 @@ func (s *Service) review(ctx context.Context, caller *kube.Clients, namespace, n
 		return false, kubeError(err, "review your access")
 	}
 	return true, nil
-}
-
-// served refuses a namespace muster does not serve, or that does not exist.
-func (s *Service) served(ctx context.Context, namespace string) error {
-	notServed := fmt.Errorf("%w: muster does not serve namespace %s: it is missing, or not selected by muster's mcpServerNamespaceSelector", apperr.ErrNotServed, namespace)
-	ns, err := s.clients.Own().Clientset.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return notServed
-	}
-	if err != nil {
-		return fmt.Errorf("%w: read namespace %s: %v", apperr.ErrUnavailable, namespace, err)
-	}
-	if namespace == s.cfg.DefaultNamespace {
-		return nil
-	}
-	if s.cfg.NamespaceSelector == nil || !s.cfg.NamespaceSelector.Matches(labels.Set(ns.Labels)) {
-		return notServed
-	}
-	return nil
 }
 
 // read gets a stored connector as the caller.
@@ -652,11 +647,12 @@ func (s *Service) read(ctx context.Context, caller *kube.Clients, namespace, nam
 	return obj, nil
 }
 
-// audit logs a write: the person, the tool, the connector, the mode and the
-// outcome. It logs no part of the spec, so no header value.
+// audit logs a write: the person, the tool, the owner, the namespace the
+// write acted in (empty when it was refused before one was found), the
+// connector, the mode and the outcome. It logs no part of the spec, so no header value.
 func (s *Service) audit(ctx context.Context, tool string, w Write, err error) {
 	user, _ := handler.UserInfoFromContext(ctx)
-	attrs := []any{slog.Any("person", user), "tool", tool, "namespace", s.namespace(w.Namespace), "connector", w.Name, "mode", w.Mode, "dryRun", w.DryRun}
+	attrs := []any{slog.Any("person", user), "tool", tool, "organization", w.Organization, "public", w.Public, "namespace", w.Namespace, "connector", w.Name, "mode", w.Mode, "dryRun", w.DryRun}
 	if err != nil {
 		s.log.WarnContext(ctx, "connector write refused", append(attrs, "error", err)...)
 		return

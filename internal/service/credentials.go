@@ -364,7 +364,7 @@ func (s *Service) redirectURI(namespace string, ref connector.NewSecret) string 
 		return ""
 	}
 	base := strings.TrimSuffix(s.credentials.MusterURL, "/")
-	if namespace != s.cfg.DefaultNamespace {
+	if namespace != s.cfg.MusterNamespace {
 		return base + "/oauth/ns/" + url.PathEscape(namespace) + "/callback"
 	}
 	path := s.credentials.CallbackPath
