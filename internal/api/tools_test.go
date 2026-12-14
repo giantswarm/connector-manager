@@ -16,14 +16,25 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/giantswarm/connector-manager/internal/buildinfo"
+	"github.com/giantswarm/connector-manager/internal/gitops"
 	"github.com/giantswarm/connector-manager/internal/service"
 )
 
-// docsServer registers every tool: the set does not depend on the
-// configuration.
+// docsServer registers every tool with commit mode on, so the document shows
+// every mode: the set of tools does not depend on the configuration, the mode
+// enum does.
 var docsServer = sync.OnceValue(func() *mcpserver.MCPServer {
-	return NewMCPServer(service.New(nil, service.Config{}, nil), buildinfo.Info{Version: "docs"})
+	return newServer(true)
 })
+
+// newServer is the MCP server of an installation with commit mode on or off.
+func newServer(commit bool) *mcpserver.MCPServer {
+	svc := service.New(nil, service.Config{}, nil)
+	if commit {
+		svc.WithCommitter(gitops.NewCommitter(nil, "", nil, nil))
+	}
+	return NewMCPServer(svc, buildinfo.Info{Version: "docs"})
+}
 
 // TestToolsDocIsCurrent keeps docs/tools.md, every tool's description and
 // input schema as a model reads them, equal to the registered tools.
@@ -43,7 +54,7 @@ func TestToolDescriptionBudgets(t *testing.T) {
 // TestToolAnnotations: the reads say they change nothing, every write says it
 // writes. muster and clients decide from these hints whether to ask.
 func TestToolAnnotations(t *testing.T) {
-	reads := []string{ToolGetInfo, ToolListConnectors, ToolGetConnector}
+	reads := []string{ToolListConnectors, ToolGetConnector}
 	registered := docsServer().ListTools()
 	require.Len(t, registered, len(ToolNames()))
 	for _, name := range ToolNames() {
@@ -57,6 +68,21 @@ func TestToolAnnotations(t *testing.T) {
 		assert.Contains(t, tool.InputSchema.Properties, argDryRun, name)
 		assert.Contains(t, tool.InputSchema.Properties, argMode, name)
 		assert.Contains(t, tool.InputSchema.Properties, argNamespace, name)
+	}
+}
+
+// TestModeEnumFollowsCommitMode: a write tool's mode enum is what the
+// installation takes, so a client learns from tools/list whether it may
+// commit; without commit mode it offers apply only.
+func TestModeEnumFollowsCommitMode(t *testing.T) {
+	for commit, want := range map[bool][]string{false: {service.ModeApply}, true: {service.ModeApply, service.ModeCommit}} {
+		for name, tool := range newServer(commit).ListTools() {
+			mode, ok := tool.Tool.InputSchema.Properties[argMode].(map[string]any)
+			if !ok {
+				continue
+			}
+			assert.Equal(t, want, mode["enum"], "%s with commit mode %v", name, commit)
+		}
 	}
 }
 

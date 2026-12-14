@@ -168,24 +168,6 @@ func TestEnvtestConnectors(t *testing.T) {
 		h.assertAbsent(platformNS, "viewer-made")
 	})
 
-	t.Run("get_info names the namespaces muster serves that the caller may read, and which they may write", func(t *testing.T) {
-		var info Info
-		text, isErr := h.tool("editor", ToolGetInfo, nil)
-		require.False(t, isErr, text)
-		require.NoError(t, json.Unmarshal([]byte(text), &info))
-		assert.Equal(t, platformNS, info.DefaultNamespace)
-		assert.Equal(t, []service.NamespaceAccess{{Name: platformNS, Write: true}}, info.Namespaces, "elsewhere is not served; org-acme is not the editor's")
-		text, _ = h.tool("orgadmin", ToolGetInfo, nil)
-		require.NoError(t, json.Unmarshal([]byte(text), &info))
-		assert.Equal(t, []service.NamespaceAccess{{Name: orgNS, Write: true}}, info.Namespaces)
-		text, _ = h.tool("viewer", ToolGetInfo, nil)
-		require.NoError(t, json.Unmarshal([]byte(text), &info))
-		assert.Equal(t, []service.NamespaceAccess{{Name: platformNS, Write: false}}, info.Namespaces)
-		text, _ = h.tool("outsider", ToolGetInfo, nil)
-		require.NoError(t, json.Unmarshal([]byte(text), &info))
-		assert.Empty(t, info.Namespaces)
-	})
-
 	t.Run("an editor creates, dry-runs, updates, suspends, resumes, restarts and deletes in apply mode", func(t *testing.T) {
 		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "docs", "spec": plainSpec(), "dryRun": true})
 		require.False(t, isErr, text)
@@ -1002,7 +984,7 @@ func newHarness(t *testing.T) *harness {
 	h.svc = svc
 	h.mcp = NewMCPServer(svc, buildinfo.Info{Version: "test"}, WithElicitor(newTestElicitor(t)))
 	mux := http.NewServeMux()
-	NewREST(svc, buildinfo.Info{Version: "test"}, nil).Register(mux)
+	NewREST(svc, nil).Register(mux)
 	h.rest = mux
 	h.waitForPolicy()
 	return h

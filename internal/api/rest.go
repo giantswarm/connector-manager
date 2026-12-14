@@ -19,7 +19,6 @@ import (
 
 	spec "github.com/giantswarm/connector-manager/api"
 	"github.com/giantswarm/connector-manager/internal/apperr"
-	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/connector"
 	"github.com/giantswarm/connector-manager/internal/gitops"
 	"github.com/giantswarm/connector-manager/internal/service"
@@ -33,17 +32,16 @@ const maxBodyBytes = 1 << 20
 // REST serves the JSON API through mcp-toolkit's openapi (huma): the Go types
 // below are the contract, and api/openapi.yaml is generated from them.
 type REST struct {
-	svc   *service.Service
-	build buildinfo.Info
-	log   *slog.Logger
+	svc *service.Service
+	log *slog.Logger
 }
 
 // NewREST builds the REST handler set.
-func NewREST(svc *service.Service, build buildinfo.Info, log *slog.Logger) *REST {
+func NewREST(svc *service.Service, log *slog.Logger) *REST {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &REST{svc: svc, build: build, log: log}
+	return &REST{svc: svc, log: log}
 }
 
 // Register mounts the routes on mux.
@@ -65,8 +63,6 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 		Responses: map[string]*huma.Response{"200": {Description: "The OpenAPI document", Content: map[string]*huma.MediaType{"application/yaml": {}}}},
 	})
 
-	huma.Register(api, operation(http.MethodGet, "getInfo", ToolGetInfo, "/info",
-		"The build, and the namespaces you may read and write connectors in", ""), h.getInfo)
 	huma.Register(api, operation(http.MethodGet, "listConnectors", ToolListConnectors, "/connectors",
 		"List the connectors of a namespace", "Header values are hidden."), h.list)
 	huma.Register(api, writeOperation(api, http.MethodPost, "createConnector", ToolCreateConnector, "/connectors", http.StatusCreated,
@@ -331,10 +327,6 @@ type restartInput struct {
 
 // The outputs.
 
-type infoOutput struct {
-	Body Info
-}
-
 type connectorsOutput struct {
 	Body struct {
 		Connectors []connector.Connector `json:"connectors" doc:"The connectors, header values hidden"`
@@ -362,17 +354,6 @@ func respond(res *service.Result, applied int) *resultOutput {
 	default:
 		return &resultOutput{Status: applied, Body: res}
 	}
-}
-
-func (h *REST) getInfo(ctx context.Context, _ *struct{}) (*infoOutput, error) {
-	namespaces, err := h.svc.Namespaces(ctx)
-	if err != nil {
-		return nil, h.problem(ctx, err)
-	}
-	return &infoOutput{Body: Info{
-		Version: h.build.Version, Commit: h.build.Commit, Built: h.build.Date, Tools: ToolNames(),
-		DefaultNamespace: h.svc.DefaultNamespace(), Namespaces: namespaces, CommitMode: h.svc.CommitEnabled(),
-	}}, nil
 }
 
 func (h *REST) list(ctx context.Context, in *NamespaceParam) (*connectorsOutput, error) {

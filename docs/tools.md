@@ -7,7 +7,6 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `create_connector` | write |
 | `delete_connector` | write, destructive |
 | `get_connector` | read-only |
-| `get_info` | read-only |
 | `list_connectors` | read-only |
 | `restart_connector` | write |
 | `set_connector_approval` | write, destructive |
@@ -68,7 +67,7 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
       "type": "string"
     },
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     },
     "preset": {
@@ -127,7 +126,7 @@ A Secret the connector names stays.
       "type": "string"
     },
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     }
   },
@@ -154,27 +153,13 @@ Header values are hidden; update_connector keeps a header sent back as (hidden).
       "type": "string"
     },
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     }
   },
   "required": [
     "name"
   ],
-  "type": "object"
-}
-```
-
-## `get_info`
-
-```text
-Report this server's build and tools, the namespaces you may read connectors in and those you may write.
-```
-
-```json
-{
-  "properties": {},
-  "required": [],
   "type": "object"
 }
 ```
@@ -191,7 +176,7 @@ Header values are hidden. managedInGit names the Flux Kustomization of a connect
 {
   "properties": {
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     }
   },
@@ -226,7 +211,7 @@ Ask muster to reconnect a connector (spec.restartRequestedAt).
       "type": "string"
     },
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     }
   },
@@ -295,7 +280,7 @@ muster enforces them: Allow runs, Ask asks a person first, Block hides the tool.
       "type": "string"
     },
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     },
     "preset": {
@@ -361,7 +346,7 @@ muster disconnects a suspended connector.
       "type": "string"
     },
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     },
     "suspended": {
@@ -409,7 +394,7 @@ A field passed replaces its whole value; "", [] or {} clears it, null removes it
       "type": "string"
     },
     "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+      "description": "Namespace of the connector; default: muster's namespace",
       "type": "string"
     },
     "requestId": {

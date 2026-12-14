@@ -91,9 +91,6 @@ func (s *Service) WithCommitter(c *gitops.Committer) *Service {
 // CommitEnabled reports whether commit mode is on.
 func (s *Service) CommitEnabled() bool { return s.committer != nil }
 
-// DefaultNamespace is the namespace a call that names none acts in.
-func (s *Service) DefaultNamespace() string { return s.cfg.DefaultNamespace }
-
 // Write identifies one write: the connector, how it lands and whether it is
 // only checked.
 type Write struct {
@@ -128,54 +125,6 @@ type Result struct {
 	Note string `json:"note,omitempty"`
 	// Next says what follows.
 	Next string `json:"next"`
-}
-
-// NamespaceAccess is a namespace the caller may read connectors in, and
-// whether they may write them there.
-type NamespaceAccess struct {
-	Name  string `json:"name"`
-	Write bool   `json:"write"`
-}
-
-// Namespaces lists the namespaces muster serves that the caller may list
-// connectors in, the default first, and whether the caller may create
-// connectors in each. It names no other namespace.
-func (s *Service) Namespaces(ctx context.Context) ([]NamespaceAccess, error) {
-	caller, err := s.clients.Caller(ctx)
-	if err != nil {
-		return nil, err
-	}
-	names := []string{s.cfg.DefaultNamespace}
-	if s.cfg.NamespaceSelector != nil {
-		list, err := s.clients.Own().Clientset.CoreV1().Namespaces().List(ctx, metav1.ListOptions{LabelSelector: s.cfg.NamespaceSelector.String()})
-		if err != nil {
-			return nil, fmt.Errorf("%w: list the namespaces muster serves: %v", apperr.ErrUnavailable, err)
-		}
-		var selected []string
-		for _, ns := range list.Items {
-			if ns.Name != s.cfg.DefaultNamespace {
-				selected = append(selected, ns.Name)
-			}
-		}
-		slices.Sort(selected)
-		names = append(names, selected...)
-	}
-	out := []NamespaceAccess{}
-	for _, ns := range names {
-		read, err := s.review(ctx, caller, ns, "", "list")
-		if err != nil {
-			return nil, err
-		}
-		if !read {
-			continue
-		}
-		write, err := s.review(ctx, caller, ns, "", "create")
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, NamespaceAccess{Name: ns, Write: write})
-	}
-	return out, nil
 }
 
 // List lists the connectors of a namespace.

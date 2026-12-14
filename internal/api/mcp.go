@@ -24,7 +24,6 @@ import (
 
 // MCP tool names. Through muster they appear as x_<server>_<tool>.
 const (
-	ToolGetInfo          = "get_info"
 	ToolListConnectors   = "list_connectors"
 	ToolGetConnector     = "get_connector"
 	ToolCreateConnector  = "create_connector"
@@ -39,7 +38,7 @@ const (
 // ToolNames lists every tool the MCP server registers.
 func ToolNames() []string {
 	return []string{
-		ToolGetInfo, ToolListConnectors, ToolGetConnector, ToolCreateConnector, ToolUpdateConnector,
+		ToolListConnectors, ToolGetConnector, ToolCreateConnector, ToolUpdateConnector,
 		ToolSetConnectorApproval, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector,
 	}
 }
@@ -66,22 +65,6 @@ const specKinds = "Kinds: no auth; per-person OAuth (auth.type oauth), the defau
 	"A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. " +
 	"Plain header credentials are refused."
 
-// Info is get_info's answer.
-type Info struct {
-	Version string   `json:"version"`
-	Commit  string   `json:"commit"`
-	Built   string   `json:"built"`
-	Tools   []string `json:"tools"`
-	// DefaultNamespace is where a call that names no namespace acts:
-	// muster's own namespace.
-	DefaultNamespace string `json:"defaultNamespace"`
-	// Namespaces are the namespaces muster serves that you may read
-	// connectors in, and whether you may write them there.
-	Namespaces []service.NamespaceAccess `json:"namespaces"`
-	// CommitMode reports whether writes take mode commit here.
-	CommitMode bool `json:"commitMode"`
-}
-
 // Option configures the MCP server.
 type Option func(*tools)
 
@@ -93,7 +76,6 @@ func WithToolPolicy(options toolpolicy.Options) Option {
 type tools struct {
 	policy      toolpolicy.Options
 	svc         *service.Service
-	build       buildinfo.Info
 	credentials *credentialTools
 }
 
@@ -119,7 +101,7 @@ func write(destructive, idempotent bool) mcp.ToolOption {
 }
 
 func namespaceArg() mcp.ToolOption {
-	return mcp.WithString(argNamespace, mcp.Description("Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)"))
+	return mcp.WithString(argNamespace, mcp.Description("Namespace of the connector; default: muster's namespace"))
 }
 
 func nameArg() mcp.ToolOption {
@@ -153,18 +135,25 @@ func ifMatchArg() mcp.ToolOption {
 	return mcp.WithString(argIfMatch, mcp.Description("The etag get_connector or list_connectors answered: refused (precondition_failed) when the connector changed since"))
 }
 
-// writeArgs are the dryRun and mode arguments of every write.
-func writeArgs() mcp.ToolOption {
+// writeArgs are the dryRun and mode arguments of every write. The mode enum
+// offers commit only where commit mode is on.
+func writeArgs(commit bool) mcp.ToolOption {
 	return func(t *mcp.Tool) {
+		if !commit {
+			mcp.WithBoolean(argDryRun, mcp.Description("Write nothing: the API server checks the write as you"))(t)
+			mcp.WithString(argMode, mcp.Enum(service.ModeApply), mcp.Description("apply (default): write live as you; commit mode is off here"))(t)
+			return
+		}
 		mcp.WithBoolean(argDryRun, mcp.Description("Write nothing: the API server checks the write as you; mode commit shows the pull request"))(t)
 		mcp.WithString(argMode, mcp.Enum(service.ModeApply, service.ModeCommit), mcp.Description("apply (default): write live as you. commit: check as you, then open a pull request as you where Flux applies it from"))(t)
 	}
 }
 
 // NewMCPServer builds the MCP server: the same operations as the REST API,
-// with the same answers.
+// with the same answers. The build is the server's serverInfo.
 func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *mcpserver.MCPServer {
-	t := &tools{svc: svc, build: build, policy: toolpolicy.Options{MaxResultBytes: 128 * 1024}, credentials: &credentialTools{svc: svc}}
+	commit := svc.CommitEnabled()
+	t := &tools{svc: svc, policy: toolpolicy.Options{MaxResultBytes: 128 * 1024}, credentials: &credentialTools{svc: svc}}
 	for _, option := range opts {
 		option(t)
 	}
@@ -173,14 +162,9 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		brandmcpgo.WithGiantSwarmIcon(),
 		mcpserver.WithToolCapabilities(false),
 		mcpserver.WithInstructions("Create, change, suspend, restart and remove the connectors muster serves (muster MCPServers), as you: your Kubernetes permissions decide. "+
-			"Call get_info first for the namespaces you may use. A connector managed in git is changed with mode commit, which opens a pull request as you. "+
+			"A connector managed in git is changed with mode commit, which opens a pull request as you. "+
 			"Credentials are never sent as arguments: a connector names an existing Secret, or a Secret reference without a name has a person enter a new key on credential-api's page."),
 	)...)
-
-	s.AddTool(mcp.NewTool(ToolGetInfo,
-		tooldescmcpgo.Describe("Report this server's build and tools, the namespaces you may read connectors in and those you may write.", ""),
-		readOnly(),
-	), t.getInfo)
 
 	s.AddTool(mcp.NewTool(ToolListConnectors,
 		tooldescmcpgo.Describe("List the connectors of a namespace, with their configuration and muster's status.",
@@ -203,7 +187,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
 		approvalArgs("A preset: "+presets()+"; a new connector lists no tools, so only its rule is written"),
 		requestIDArg(),
-		writeArgs(),
+		writeArgs(commit),
 		write(false, false),
 	), t.credentials.run(t.create))
 
@@ -215,7 +199,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
 		ifMatchArg(),
 		requestIDArg(),
-		writeArgs(),
+		writeArgs(commit),
 		write(true, true),
 	), t.credentials.run(t.update))
 
@@ -230,14 +214,14 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 				argName: map[string]any{schemaType: "string"}, "annotations": map[string]any{schemaType: schemaObject},
 			}})),
 		ifMatchArg(),
-		writeArgs(),
+		writeArgs(commit),
 		write(true, true),
 	), t.setApproval)
 
 	s.AddTool(mcp.NewTool(ToolDeleteConnector,
 		tooldescmcpgo.Describe("Delete a connector, as you.", "A Secret the connector names stays."),
 		nameArg(), namespaceArg(),
-		writeArgs(),
+		writeArgs(commit),
 		write(true, true),
 	), t.deleteConnector)
 
@@ -246,29 +230,18 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			"muster disconnects a suspended connector."),
 		nameArg(), namespaceArg(),
 		mcp.WithBoolean(argSuspended, mcp.DefaultBool(true), mcp.Description("true (default) suspends, false resumes")),
-		writeArgs(),
+		writeArgs(commit),
 		write(true, true),
 	), t.suspend)
 
 	s.AddTool(mcp.NewTool(ToolRestartConnector,
 		tooldescmcpgo.Describe("Ask muster to reconnect a connector (spec.restartRequestedAt).", ""),
 		nameArg(), namespaceArg(),
-		writeArgs(),
+		writeArgs(commit),
 		write(false, false),
 	), t.restart)
 
 	return s
-}
-
-func (t *tools) getInfo(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	namespaces, err := t.svc.Namespaces(ctx)
-	if err != nil {
-		return errResult(err), nil
-	}
-	return jsonResult(Info{
-		Version: t.build.Version, Commit: t.build.Commit, Built: t.build.Date, Tools: ToolNames(),
-		DefaultNamespace: t.svc.DefaultNamespace(), Namespaces: namespaces, CommitMode: t.svc.CommitEnabled(),
-	})
 }
 
 func (t *tools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {

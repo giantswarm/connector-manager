@@ -194,7 +194,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		mcpOptions = append(mcpOptions, api.WithElicitor(elicitor))
 	}
 	mcpSrv := api.NewMCPServer(svc, build, mcpOptions...)
-	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, Build: build, ShutdownContext: budget.WorkContext}
+	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, ShutdownContext: budget.WorkContext}
 	if o.oauthEnabled {
 		cfg.OAuth = &server.OAuthConfig{Settings: oauthSettings}
 	}

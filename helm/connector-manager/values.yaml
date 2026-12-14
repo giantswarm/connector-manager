@@ -161,7 +161,6 @@ muster:
     approval:
       rule: Ask  # @schema enum: [Allow, Ask, Block]
       tools:  # @schema skipProperties: true; additionalProperties: {type: string, enum: [Allow, Ask, Block]}
-        get_info: Allow
         list_connectors: Allow
         get_connector: Allow
         create_connector: Ask
