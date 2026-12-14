@@ -3,22 +3,27 @@
   packageRules: [
     {
       // A Go module update merges with no person: lang-go.json5 automerges
-      // patches, and Marge merges green patches and minors. As `fix(deps)`
-      // (config:recommended's :semanticPrefixFixDepsChoreOthers) each of those
-      // merges was a stable patch release. As `chore(deps)` it makes no
-      // release (cliff.toml skips `chore`); the next `fix` or `feat` that a
-      // person merges releases it. The rule covers the whole manager: modules,
-      // the `go` directive and the toolchain.
+      // patches, and Marge merges green patches and minors. Without this rule,
+      // config:recommended's :semanticPrefixFixDepsChoreOthers gives a module
+      // `fix(deps)`, and cliff.toml releases each such merge. As `chore(deps)`
+      // it makes no release (cliff.toml skips `chore`); the next `fix` or
+      // `feat` that a person merges releases it. The rule covers the whole
+      // manager: modules, the `go` directive and the toolchain.
       matchManagers: [
         'gomod',
       ],
       semanticCommitType: 'chore',
     },
   ],
-  // A vulnerability fix stays `fix(deps)`, and so a stable patch release, also
-  // for an indirect module. Renovate copies this object into the `force` of
-  // the rule it adds for each alert, and a forced option wins over every
-  // packageRules entry, the rule above included.
+  // A vulnerability fix stays `fix(deps)`, also for an indirect module, and so
+  // is released: a stable patch, or the next candidate while a minor or major
+  // cycle is open. Renovate copies this object into the `force` of the rule it
+  // adds for each alert, and a forced option wins over every packageRules
+  // entry, the rule above included. Renovate takes vulnerabilityAlerts at the
+  // top level only, so the setting is repository-wide. Today only Go modules
+  // can get a vulnerability update here; a new package file of another
+  // ecosystem that can (npm, PyPI, a hand-written workflow's actions) would
+  // get `fix` for its vulnerability updates too.
   vulnerabilityAlerts: {
     semanticCommitType: 'fix',
   },
