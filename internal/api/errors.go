@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/validation"
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/gitops"
@@ -36,15 +37,15 @@ func statusFor(err error) (int, string) {
 		return http.StatusUnauthorized, "auth_required"
 	case errors.Is(err, apperr.ErrForbidden):
 		return http.StatusForbidden, "forbidden"
-	case errors.Is(err, apperr.ErrNotFound):
+	case errors.Is(err, apperr.ErrNotFound), errors.Is(err, organization.ErrNotFound):
 		return http.StatusNotFound, "not_found"
 	case errors.Is(err, apperr.ErrNotServed):
 		return http.StatusUnprocessableEntity, "namespace_not_served"
-	case errors.Is(err, apperr.ErrInvalid):
+	case errors.Is(err, apperr.ErrInvalid), errors.Is(err, organization.ErrInvalid):
 		return http.StatusBadRequest, codeInvalidRequest
 	case errors.Is(err, apperr.ErrGitOpsOwned):
 		return http.StatusConflict, "gitops_owned"
-	case errors.Is(err, apperr.ErrConflict):
+	case errors.Is(err, apperr.ErrConflict), errors.Is(err, organization.ErrConflict):
 		return http.StatusConflict, "conflict"
 	case errors.Is(err, apperr.ErrPreconditionFailed):
 		return http.StatusPreconditionFailed, "precondition_failed"
@@ -54,7 +55,7 @@ func statusFor(err error) (int, string) {
 		return http.StatusNotImplemented, "unsupported"
 	case errors.Is(err, context.DeadlineExceeded):
 		return http.StatusGatewayTimeout, "timeout"
-	case errors.Is(err, apperr.ErrUnavailable):
+	case errors.Is(err, apperr.ErrUnavailable), errors.Is(err, organization.ErrUnavailable):
 		return http.StatusServiceUnavailable, "unavailable"
 	default:
 		return http.StatusInternalServerError, "internal_error"

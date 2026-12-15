@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -42,11 +43,21 @@ func (s *Service) newPublicPlace(spec connector.Spec) string {
 	return s.cfg.PublicNamespace
 }
 
-// ownerNamespace is the namespace of an organization's connectors, the
-// caller admitted to it (organizationNamespace), and one muster serves: one
-// its mcpServerNamespaceSelector selects.
+// ownerNamespace is the namespace of the organization o names, as
+// organization.Resolver finds it with connector-manager's own identity: the
+// caller is admitted when it may list connectors there or update the
+// Organization, and muster's namespace and the Platform public namespace are
+// never an organization's. muster must serve it: its
+// mcpServerNamespaceSelector selects it.
 func (s *Service) ownerNamespace(ctx context.Context, caller *kube.Clients, o Owner) (string, error) {
-	ns, err := s.organizationNamespace(ctx, caller, o)
+	own := s.clients.Own()
+	resolver := organization.Resolver{
+		Dynamic:            own.Dynamic,
+		Clientset:          own.Clientset,
+		MemberResource:     connector.GVR.GroupResource(),
+		ReservedNamespaces: []string{s.cfg.MusterNamespace, s.cfg.PublicNamespace},
+	}
+	ns, err := resolver.Resolve(ctx, caller.Authorizer(), o.Organization, o.Public)
 	if err != nil {
 		return "", err
 	}

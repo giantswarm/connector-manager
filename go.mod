@@ -9,7 +9,7 @@ require (
 	github.com/giantswarm/gitops-commit v0.18.3
 	github.com/giantswarm/mcp-oauth v1.37.0
 	github.com/giantswarm/mcp-toolkit v0.20.0
-	github.com/giantswarm/mcp-toolkit/k8s v0.2.1-0.20261215120556-e33980ecfc24
+	github.com/giantswarm/mcp-toolkit/k8s v0.3.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	github.com/giantswarm/muster/v5 v5.78.0
