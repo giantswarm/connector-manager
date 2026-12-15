@@ -38,6 +38,7 @@ type serveOptions struct {
 
 	namespace         string
 	publicNamespace   string
+	fluxNamespace     string
 	namespaceSelector string
 	kubeconfig        string
 	kubeContext       string
@@ -80,6 +81,7 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.mcpPath, "mcp-path", envOr("CONNECTOR_MANAGER_MCP_PATH", "/mcp"), "MCP endpoint path (CONNECTOR_MANAGER_MCP_PATH)")
 	f.StringVar(&o.namespace, "namespace", envOr("CONNECTOR_MANAGER_NAMESPACE", envOr("POD_NAMESPACE", "")), "muster's namespace, a place of the platform's Public connectors (CONNECTOR_MANAGER_NAMESPACE, POD_NAMESPACE)")
 	f.StringVar(&o.publicNamespace, "public-namespace", envOr("CONNECTOR_MANAGER_PUBLIC_NAMESPACE", ""), "The Platform public namespace, where new Public connectors go once the installation's Change-over is on; one that forwards the person's identity still goes to muster's namespace. Empty: new Public connectors go to muster's namespace (CONNECTOR_MANAGER_PUBLIC_NAMESPACE)")
+	f.StringVar(&o.fluxNamespace, "flux-namespace", envOr("CONNECTOR_MANAGER_FLUX_NAMESPACE", ""), "The namespace whose Flux Kustomizations commit mode follows into a namespace that Flux did not create, by spec.targetNamespace: agent-platform-operator's Kustomizations of the organization namespaces. Only Kustomizations there are read, with list on them there. Empty: such a namespace has no commit target (CONNECTOR_MANAGER_FLUX_NAMESPACE)")
 	f.StringVar(&o.namespaceSelector, "namespace-selector", envOr("CONNECTOR_MANAGER_NAMESPACE_SELECTOR", ""), "muster's mcpServerNamespaceSelector as JSON (matchLabels, matchExpressions): the organizations' namespaces whose connectors muster serves. Empty or null: none; {}: every namespace (CONNECTOR_MANAGER_NAMESPACE_SELECTOR)")
 	f.StringVar(&o.kubeconfig, "kubeconfig", envOr("KUBECONFIG", ""), "Kubeconfig path; empty uses the default loading rules or in-cluster auth (KUBECONFIG)")
 	f.StringVar(&o.kubeContext, "kube-context", envOr("KUBE_CONTEXT", ""), "Kubeconfig context override (KUBE_CONTEXT)")
@@ -170,7 +172,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		}
 		svc.WithCommitter(gitops.NewCommitter(func(token string) (gitops.Remote, error) {
 			return gitops.NewGitHub(token, apiURL)
-		}, o.githubExchangeAudience, user, clients.Own().Dynamic))
+		}, o.githubExchangeAudience, user, clients.Own().Dynamic, o.fluxNamespace))
 	}
 
 	if o.credentialAPIURL != "" {
@@ -205,7 +207,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		return err
 	}
 	log.Info("connector-manager starting", "version", build.Version, "commit", build.Commit, "listen", o.listen, "mcpListen", o.mcpListen,
-		"namespace", o.namespace, "publicNamespace", o.publicNamespace, "namespaceSelector", o.namespaceSelector, "oauth", o.oauthEnabled, "commitMode", svc.CommitEnabled(), "credentialAPI", o.credentialAPIURL != "")
+		"namespace", o.namespace, "publicNamespace", o.publicNamespace, "fluxNamespace", o.fluxNamespace, "namespaceSelector", o.namespaceSelector, "oauth", o.oauthEnabled, "commitMode", svc.CommitEnabled(), "credentialAPI", o.credentialAPIURL != "")
 	return srv.Run(ctx)
 }
 

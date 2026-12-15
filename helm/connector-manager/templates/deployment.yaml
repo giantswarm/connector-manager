@@ -49,6 +49,9 @@ spec:
             {{- with .Values.namespaces.public }}
             - --public-namespace={{ . }}
             {{- end }}
+            {{- with .Values.namespaces.flux }}
+            - --flux-namespace={{ . }}
+            {{- end }}
             {{- /* {} selects every namespace: only null selects none. */}}
             {{- if not (kindIs "invalid" .Values.namespaces.selector) }}
             - --namespace-selector={{ toJson .Values.namespaces.selector }}

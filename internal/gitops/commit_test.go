@@ -625,3 +625,58 @@ func kustomizeBuild(t *testing.T, tree map[string][]byte, dir string) []string {
 	slices.Sort(names)
 	return names
 }
+
+// organizationCluster is the cluster on which agent-platform-operator created
+// the namespace agents-acme, without Flux labels, and the Kustomization
+// flux-giantswarm/agents-acme that applies ./orgs/acme of lab-gitops into it;
+// tenant/acme, outside the Flux namespace, also sets spec.targetNamespace
+// agents-acme.
+func organizationCluster() dynamic.Interface {
+	into := func(ns, name, path string) *unstructured.Unstructured {
+		return object(gitops.KustomizationGVR, gitops.KindKustomization, ns, name, map[string]any{
+			"spec": map[string]any{"path": path, "prune": true, "targetNamespace": "agents-acme",
+				"sourceRef": map[string]any{"kind": "GitRepository", "name": "lab-gitops"}},
+			"status": map[string]any{"inventory": map[string]any{"entries": []any{}}},
+		})
+	}
+	repository := func(ns string) *unstructured.Unstructured {
+		return object(gitops.GitRepositoryGVR, "GitRepository", ns, "lab-gitops", map[string]any{
+			"spec": map[string]any{"url": "https://github.com/giantswarm/lab-gitops", "ref": map[string]any{"branch": "main"}},
+		})
+	}
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		gitops.NamespaceGVR:     "NamespaceList",
+		gitops.KustomizationGVR: "KustomizationList",
+		gitops.GitRepositoryGVR: "GitRepositoryList",
+	},
+		object(gitops.NamespaceGVR, "Namespace", "", "agents-acme", map[string]any{}),
+		into("flux-giantswarm", "agents-acme", "./orgs/acme"), repository("flux-giantswarm"),
+		into("tenant", "acme", "./tenant/acme"), repository("tenant"),
+	)
+}
+
+// TestCommitIntoAnOrganizationNamespaceGoesWhereItsKustomizationAppliesIntoIt:
+// an organization namespace carries no Flux labels; its connectors go to the
+// directory of the Kustomization of the Flux namespace that applies into it
+// (spec.targetNamespace). A Kustomization of another namespace does not count,
+// and without the Flux namespace there is no target.
+func TestCommitIntoAnOrganizationNamespaceGoesWhereItsKustomizationAppliesIntoIt(t *testing.T) {
+	docs := mcpServer("docs")
+	docs.SetNamespace("agents-acme")
+	request := gitops.Request{Namespace: "agents-acme", Write: docs, Verb: "create", Summary: "Create connector agents-acme/docs", Tool: "create_connector"}
+
+	remote := seededRemote(map[string][]byte{"orgs/acme/kustomization.yaml": []byte("resources: []\n")})
+	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return remote, nil }, "github-app", func(context.Context) (*gitops.GitHubUserAccessToken, error) {
+		return &gitops.GitHubUserAccessToken{Login: "jane", Token: "ghu_test"}, nil
+	}, organizationCluster(), "flux-giantswarm")
+	res, err := committer.Commit(t.Context(), request)
+	require.NoError(t, err)
+	require.NotEmpty(t, res.PullRequest)
+	pulls := remote.PullRequests()
+	require.Len(t, pulls, 1)
+	assert.Contains(t, remote.Files(labGitops, pulls[0].Head), "orgs/acme/connector-manager/agents-acme.docs.yaml")
+
+	_, err = offlineCommitter(t, organizationCluster()).Commit(t.Context(), request)
+	require.ErrorIs(t, err, apperr.ErrInvalid)
+	assert.Contains(t, err.Error(), "use mode apply")
+}

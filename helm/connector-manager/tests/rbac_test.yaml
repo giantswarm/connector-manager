@@ -25,3 +25,49 @@ tests:
             apiGroups: ["security.giantswarm.io"]
             resources: ["organizations"]
             verbs: ["get"]
+  - it: lists Kustomizations in namespaces.flux only, where commit mode follows spec.targetNamespace
+    set:
+      namespaces:
+        flux: flux-giantswarm
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: flux-giantswarm
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+              resources: ["kustomizations"]
+              verbs: ["list"]
+  - it: binds the Role to the ServiceAccount in namespaces.flux
+    set:
+      namespaces:
+        flux: flux-giantswarm
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: flux-giantswarm
+      - equal:
+          path: subjects[0].namespace
+          value: agent-platform
+  - it: lists Kustomizations nowhere without namespaces.flux
+    asserts:
+      - hasDocuments:
+          count: 2
+  - it: keeps the ClusterRole's Kustomization read at get
+    documentSelector:
+      path: kind
+      value: ClusterRole
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kustomize.toolkit.fluxcd.io"]
+            resources: ["kustomizations"]
+            verbs: ["get"]
