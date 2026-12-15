@@ -60,6 +60,11 @@ const (
 // specDescription is the spec argument's description.
 const specDescription = "A muster MCPServer spec: type (streamable-http or sse), url, description, toolPrefix, timeout, headers, headersFrom, auth"
 
+// permissionsDescription tells get_connector and list_connectors's callers
+// what a connector's permissions are.
+const permissionsDescription = "A connector's permissions: updateConnector (update, suspend, restart, set approval) and deleteConnector, " +
+	"each a Kubernetes access review as you; left out when not known. A hint: the write still checks as you."
+
 // specKinds are the connector kinds create and update take, in their
 // descriptions.
 const specKinds = "Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). " +
@@ -178,14 +183,15 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolListConnectors,
 		tooldescmcpgo.Describe("List an organization's connectors, or the platform's Public connectors, with their configuration and muster's status.",
-			"Header values are hidden. managedInGit names the Flux Kustomization of a connector managed in git."),
+			"Header values are hidden. managedInGit names the Flux Kustomization of a connector managed in git. "+permissionsDescription+
+				" permissions.createConnectors: where create_connector puts a new one of this owner."),
 		ownerArgs(),
 		readOnly(),
 	), t.list)
 
 	s.AddTool(mcp.NewTool(ToolGetConnector,
 		tooldescmcpgo.Describe("Get one connector's configuration and muster's status.",
-			"Header values are hidden; update_connector keeps a header sent back as (hidden)."),
+			"Header values are hidden; update_connector keeps a header sent back as (hidden). "+permissionsDescription),
 		nameArg(), ownerArgs(),
 		readOnly(),
 	), t.get)
@@ -259,11 +265,11 @@ func (t *tools) list(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToo
 	if err != nil {
 		return errResult(err), nil
 	}
-	connectors, err := t.svc.List(ctx, owner)
+	listing, err := t.svc.List(ctx, owner)
 	if err != nil {
 		return errResult(err), nil
 	}
-	return jsonResult(map[string]any{"connectors": connectors})
+	return jsonResult(listing)
 }
 
 func (t *tools) get(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
