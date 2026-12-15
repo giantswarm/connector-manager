@@ -221,8 +221,13 @@ Every write takes `dryRun` and `mode`.
   mode commit. A connector that a HelmRelease renders is refused too.
 - `commit` runs the same dry run as the person against the live namespace, then opens a pull request
   as the person with gitops-commit, in the repository of the Kustomization that applies the
-  connector, or, for a new one or one that no Kustomization applies, its namespace. The target comes
-  from Flux only; the caller cannot name a repository. The base branch is the branch Flux checks out
+  connector, or, for a new one or one that no Kustomization applies, its namespace. A namespace
+  that Flux did not create, such as an organization namespace, which agent-platform-operator creates,
+  is the one Kustomization of the Flux namespace (`namespaces.flux` in the chart) whose
+  `spec.targetNamespace` names it; connector-manager lists Kustomizations there only, so one in any
+  other namespace never counts, two there are refused with `conflict`, and without `namespaces.flux`
+  such a namespace has no target. The target comes from Flux only; the caller cannot name a
+  repository. The base branch is the branch Flux checks out
   of the Kustomization's GitRepository: its `spec.ref.branch`, or `<branch>` of a `spec.ref.name`
   `refs/heads/<branch>`. A suspension, restart or approval change of a connector
   that has a file in git (`suspend_connector`, `restart_connector`, `set_connector_approval`) starts

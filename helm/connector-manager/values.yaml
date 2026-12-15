@@ -48,6 +48,14 @@ namespaces:
   # matchExpressions). null: none (organizations off); `{}`: every namespace.
   # Keep it equal to muster's, or the two disagree on what is served.
   selector: null  # @schema type: [object, null]; additionalProperties: true
+  # -- The namespace whose Flux Kustomizations commit mode follows into a
+  # namespace that Flux did not create, by `spec.targetNamespace`:
+  # agent-platform-operator's Kustomizations of the organization namespaces
+  # (the agent-platform chart's `agentPlatformOrganizations.fluxNamespace`).
+  # Only Kustomizations there are read: the chart grants `list` on them there
+  # only. Name one that only the platform writes. Empty: such a namespace has
+  # no commit target.
+  flux: ""
 
 # -- mcp-oauth's settings in helm-mcp-lib's layout
 # (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`,
@@ -179,8 +187,8 @@ muster:
 
 rbac:
   # -- The ServiceAccount's ClusterRole: read Organizations, namespaces and
-  # Flux Kustomizations and GitRepositories. Nothing else: no connector, no
-  # Secret.
+  # Flux Kustomizations and GitRepositories, and with `namespaces.flux` a Role
+  # there that lists Kustomizations. Nothing else: no connector, no Secret.
   create: true
 
 serviceAccount:

@@ -759,6 +759,10 @@
                     "type": "string",
                     "description": "muster's namespace, a place of the platform's Public connectors (the tools without `organization`), and where the registration goes. Empty is the release namespace."
                 },
+                "flux": {
+                    "type": "string",
+                    "description": "The namespace whose Flux Kustomizations commit mode follows into a namespace that Flux did not create, by `spec.targetNamespace`: agent-platform-operator's Kustomizations of the organization namespaces (the agent-platform chart's `agentPlatformOrganizations.fluxNamespace`). Only Kustomizations there are read: the chart grants `list` on them there only. Name one that only the platform writes. Empty: such a namespace has no commit target."
+                },
                 "public": {
                     "type": "string",
                     "description": "The Platform public namespace (`public-agents`) once the installation's Change-over is on: new Public connectors go there, except one that forwards the person's identity, which goes to muster's namespace. Public connectors are found in either place. Empty: new Public connectors go to muster's namespace."
@@ -896,7 +900,7 @@
             "properties": {
                 "create": {
                     "type": "boolean",
-                    "description": "The ServiceAccount's ClusterRole: read Organizations, namespaces and Flux Kustomizations and GitRepositories. Nothing else: no connector, no Secret."
+                    "description": "The ServiceAccount's ClusterRole: read Organizations, namespaces and Flux Kustomizations and GitRepositories, and with `namespaces.flux` a Role there that lists Kustomizations. Nothing else: no connector, no Secret."
                 }
             }
         },
