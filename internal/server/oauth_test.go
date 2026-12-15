@@ -161,7 +161,7 @@ current-context: test
 		apiServer.reset()
 		rec := serve(srv.RESTHandler(), http.MethodGet, "/api/v1/connectors", person, "")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		assert.Equal(t, []string{"Bearer " + person}, apiServer.seen(reviews))
+		assertBearer(t, "Bearer "+person, apiServer.seen(reviews))
 		assert.Equal(t, []string{"Bearer " + person}, apiServer.seen(reads))
 	})
 
@@ -174,7 +174,17 @@ current-context: test
 			assert.NotContains(t, rec.Body.String(), `"isError"`)
 			assert.Contains(t, rec.Body.String(), `\"connectors\": []`)
 		}
-		assert.Equal(t, []string{"Bearer " + person, "Bearer " + person}, apiServer.seen(reviews))
+		assertBearer(t, "Bearer "+person, apiServer.seen(reviews))
 		assert.Equal(t, []string{"Bearer " + person, "Bearer " + person}, apiServer.seen(reads))
 	})
+}
+
+// assertBearer asserts that there were access reviews, the check of the call
+// and those of the permissions it answers, and that each carried bearer.
+func assertBearer(t *testing.T, bearer string, seen []string) {
+	t.Helper()
+	require.NotEmpty(t, seen)
+	for _, got := range seen {
+		assert.Equal(t, bearer, got)
+	}
 }

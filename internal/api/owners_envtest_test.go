@@ -2,8 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -250,6 +253,95 @@ func testOwners(t *testing.T, h *harness) {
 		text, isErr = after.tool("outsider", ToolListConnectors, nil)
 		require.True(t, isErr, text)
 		assert.Equal(t, "forbidden: you may not list connectors (mcpservers.muster.giantswarm.io) in namespace agent-platform or public-agents", text)
+	})
+
+	t.Run("permissions in get, list and REST are true exactly where the matching write is not refused by RBAC", func(t *testing.T) {
+		acmeOwn, acmePublic := map[string]any{"organization": acme}, map[string]any{"organization": acme, "public": true}
+		for _, row := range []struct {
+			user  string
+			h     *harness
+			owner map[string]any
+			// name is a connector of the place the call names that no
+			// Kustomization applies, so that only RBAC refuses its writes.
+			name                   string
+			update, remove, create bool
+		}{
+			// Connector admins: of the platform's places, and of acme's.
+			{"editor", h, nil, "not-moved", true, true, true},
+			{"editor", after, nil, "relocated", true, true, true},
+			{"orgadmin", h, acmeOwn, "shared", true, true, true},
+			{"orgadmin", h, acmePublic, "acme-public", true, true, true},
+			// Readers: of muster's namespace, and of beta's public namespace.
+			{"viewer", h, nil, "not-moved", false, false, false},
+			{"everyone", h, map[string]any{"organization": beta, "public": true}, "shared", false, false, false},
+			// update without delete, and create in muster's namespace and
+			// acme's public namespace only: createConnectors asks where a new
+			// connector of the call goes.
+			{"updater", h, nil, "not-moved", true, false, true},
+			{"updater", after, nil, "relocated", true, false, false},
+			{"updater", h, acmeOwn, "shared", true, false, false},
+			{"updater", h, acmePublic, "acme-public", true, false, true},
+			// acme's organization editor.
+			{"orgeditor", h, acmeOwn, "shared", true, true, true},
+		} {
+			wantConnector := map[string]any{"updateConnector": row.update, "deleteConnector": row.remove}
+			query := url.Values{}
+			for k, v := range row.owner {
+				query.Set(k, fmt.Sprint(v))
+			}
+			what := fmt.Sprintf("%s on %s of %v", row.user, row.name, row.owner)
+
+			// permitted is a connector or a list as a client reads its
+			// permissions.
+			type permitted struct {
+				Namespace, Name string
+				Permissions     map[string]any
+			}
+			var listing struct {
+				Connectors  []permitted
+				Permissions map[string]any
+			}
+			text, isErr := row.h.tool(row.user, ToolListConnectors, row.owner)
+			require.False(t, isErr, text)
+			require.NoError(t, json.Unmarshal([]byte(text), &listing), text)
+			status, body := row.h.call(row.user, http.MethodGet, "/api/v1/connectors?"+query.Encode(), nil)
+			require.Equal(t, http.StatusOK, status, string(body))
+			assert.JSONEq(t, text, string(body), "%s: REST lists as MCP does", what)
+			assert.Equal(t, map[string]any{"createConnectors": row.create}, listing.Permissions, what)
+			assert.True(t, slices.ContainsFunc(listing.Connectors, func(c permitted) bool { return c.Name == row.name }), "%s: %s is listed", what, row.name)
+			for _, c := range listing.Connectors {
+				assert.Equal(t, wantConnector, c.Permissions, "%s: %s/%s listed", what, c.Namespace, c.Name)
+			}
+
+			var got permitted
+			text, isErr = row.h.tool(row.user, ToolGetConnector, callArgs(ToolGetConnector, row.name, row.owner))
+			require.False(t, isErr, text)
+			require.NoError(t, json.Unmarshal([]byte(text), &got), text)
+			assert.Equal(t, wantConnector, got.Permissions, what)
+			status, body = row.h.call(row.user, http.MethodGet, "/api/v1/connectors/"+row.name+"?"+query.Encode(), nil)
+			require.Equal(t, http.StatusOK, status, string(body))
+			assert.JSONEq(t, text, string(body), "%s: REST gets as MCP does", what)
+
+			// The writes, each as a dry run: refused by RBAC exactly where
+			// the permission is false.
+			for tool, permitted := range map[string]bool{
+				ToolUpdateConnector: row.update, ToolSetConnectorApproval: row.update, ToolSuspendConnector: row.update, ToolRestartConnector: row.update,
+				ToolDeleteConnector: row.remove, ToolCreateConnector: row.create,
+			} {
+				name := row.name
+				if tool == ToolCreateConnector {
+					name = "permitted"
+				}
+				args := callArgs(tool, name, row.owner)
+				args["dryRun"] = true
+				text, isErr := row.h.tool(row.user, tool, args)
+				if permitted {
+					assert.False(t, isErr, "%s: %s: %s", what, tool, text)
+				} else {
+					assert.True(t, strings.HasPrefix(text, "forbidden: you may not "), "%s: %s: %s", what, tool, text)
+				}
+			}
+		}
 	})
 
 	t.Run("a call that still sends namespace is refused, and nothing is written", func(t *testing.T) {
