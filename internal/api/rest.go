@@ -506,7 +506,7 @@ const apiDescription = "Connector management for the Giant Swarm Agent Platform.
 	"so the person's RBAC and the cluster's admission policies decide. connector-manager's own identity reads Organizations, namespaces and Flux objects only; " +
 	"it never reads, creates or deletes a Secret.\n\n" +
 	"Every route takes `organization` and `public`. `organization` names an organization: its connectors, in the namespace its Organization reports, " +
-	"or with `public` in its public namespace. An organization you are not admitted to (you may not list connectors in that namespace, nor update its Organization) " +
+	"or with `public` in its public namespace. An organization you are not authorized for (you may not list connectors in that namespace, nor update its Organization) " +
 	"answers `404 not_found`, as one that does not exist does. Without `organization` a route acts on the platform's Public connectors: a new one goes to " +
 	"the Platform public namespace once the installation's Change-over is on, else to muster's namespace, and one that forwards the person's identity always to muster's namespace; " +
 	"an existing one is found where it is. `public` without `organization` is refused, and so is `namespace`. Results carry the connector's `namespace`. " +
