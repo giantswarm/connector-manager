@@ -342,7 +342,8 @@ type restartInput struct {
 
 type connectorsOutput struct {
 	Body struct {
-		Connectors []connector.Connector `json:"connectors" doc:"The connectors, header values hidden"`
+		Connectors  []connector.Connector   `json:"connectors" doc:"The connectors, header values hidden, each with its permissions"`
+		Permissions service.ListPermissions `json:"permissions" doc:"What you may do in the place this list names"`
 	}
 }
 
@@ -374,12 +375,12 @@ func (h *REST) list(ctx context.Context, in *OwnerParams) (*connectorsOutput, er
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
-	connectors, err := h.svc.List(ctx, owner)
+	listing, err := h.svc.List(ctx, owner)
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
 	out := &connectorsOutput{}
-	out.Body.Connectors = connectors
+	out.Body.Connectors, out.Body.Permissions = listing.Connectors, listing.Permissions
 	return out, nil
 }
 
@@ -511,7 +512,11 @@ const apiDescription = "Connector management for the Giant Swarm Agent Platform.
 	"an existing one is found where it is. `public` without `organization` is refused, and so is `namespace`. Results carry the connector's `namespace`. " +
 	"An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. " +
 	"Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, " +
-	"whether or not the connector exists. A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: " +
+	"whether or not the connector exists. Each connector that `getConnector` and `listConnectors` answer carries `permissions` (`updateConnector`, `deleteConnector`), " +
+	"and a list carries `permissions.createConnectors` for the place it names: each is the answer of one Kubernetes access review asked as you, for the write's own verb, " +
+	"`false` when it is denied and left out when the review failed (not known). They are a hint: a write also needs `get` on the connector, and for a Public connector `get` on its name in both places, " +
+	"and every write is still checked as you, admission included. " +
+	"A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: " +
 	"no route shows or changes it.\n\n" +
 	"Every write takes `dryRun` and `mode`:\n" +
 	"- `apply` (default) writes live, as you. A connector managed in git (a Flux Kustomization that applies to this cluster, with no `spec.kubeConfig`, " +

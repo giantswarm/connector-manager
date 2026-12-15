@@ -929,7 +929,7 @@ func newHarness(t *testing.T) *harness {
 	h.seedCluster()
 	clients := envClients{users: map[string]*kube.Clients{}}
 	for name, groups := range map[string][]string{
-		"outsider": nil, "viewer": nil, "editor": nil, "orgadmin": nil, "orgeditor": nil, "orgowner": nil, "everyone": nil, "gitadmin": nil, "cluster-editor": nil, "connector-manager": nil,
+		"outsider": nil, "viewer": nil, "editor": nil, "orgadmin": nil, "orgeditor": nil, "orgowner": nil, "everyone": nil, "gitadmin": nil, "cluster-editor": nil, "updater": nil, "named-updater": nil, "connector-manager": nil,
 	} {
 		user, err := env.AddUser(envtest.User{Name: name, Groups: groups}, cfg)
 		require.NoError(t, err)
@@ -1115,6 +1115,11 @@ func (h *harness) seedCluster() {
 	clusterRole("secret-writer", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"create", "update", "delete"}})
 	// An organization editor's: connectors only.
 	clusterRole("mcpserver-writer", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"create", "update", "patch", "delete"}})
+	// Who may change connectors but not delete them, and who may create them.
+	clusterRole("mcpserver-updater", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"update", "patch"}})
+	clusterRole("mcpserver-creator", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, Verbs: []string{"create"}})
+	// Who may update one connector by its name.
+	clusterRole("not-moved-updater", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, ResourceNames: []string{"not-moved"}, Verbs: []string{"update", "patch"}})
 	clusterRole("kagi-key-reader", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"kagi-key"}, Verbs: []string{"get"}})
 	// The rights on acme's Organization of one who manages it.
 	clusterRole("acme-owner", rbacv1.PolicyRule{APIGroups: []string{service.OrganizationGVR.Group}, Resources: []string{service.OrganizationGVR.Resource}, ResourceNames: []string{acme}, Verbs: []string{"get", "update"}})
@@ -1153,6 +1158,17 @@ func (h *harness) seedCluster() {
 	bind(gitOrgNS, "gitadmin", "mcpserver-viewer")
 	bind(gitOrgNS, "gitadmin", "mcpserver-editor")
 	bind(gitOrgNS, "gitadmin", "secret-writer")
+	// updater reads and updates connectors in the platform's places and
+	// acme's, deletes none, and creates them in muster's namespace and acme's
+	// public namespace only.
+	for _, ns := range []string{platformNS, publicNS, orgNS, orgPublicNS} {
+		bind(ns, "updater", "mcpserver-viewer")
+		bind(ns, "updater", "mcpserver-updater")
+	}
+	bind(platformNS, "updater", "mcpserver-creator")
+	bind(orgPublicNS, "updater", "mcpserver-creator")
+	bind(platformNS, "named-updater", "mcpserver-viewer")
+	bind(platformNS, "named-updater", "not-moved-updater")
 	bind("", "cluster-editor", "mcpserver-viewer")
 	bind("", "cluster-editor", "mcpserver-editor")
 	bind("", "connector-manager", "connector-manager")

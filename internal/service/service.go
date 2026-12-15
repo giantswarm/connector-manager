@@ -27,6 +27,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/handler"
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
+	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -135,10 +136,34 @@ type Result struct {
 	Next string `json:"next"`
 }
 
+// Listing is list_connectors's answer.
+type Listing struct {
+	Connectors []connector.Connector `json:"connectors"`
+	// Permissions is what the caller may do in the place the call names.
+	Permissions ListPermissions `json:"permissions"`
+}
+
+// ListPermissions is what the caller may do in the place a list_connectors
+// call names, a SelfSubjectAccessReview asked with the caller's own token, as
+// connector.Permissions are.
+type ListPermissions struct {
+	// CreateConnectors: create on connectors (mcpservers) where
+	// create_connector puts a new one of the call's owner: the organization's
+	// namespace, or its public namespace with public; for the platform's
+	// Public connectors the Platform public namespace once the Change-over is
+	// on, else muster's namespace. nil, and left out, when its review failed:
+	// not known.
+	CreateConnectors *bool `json:"createConnectors,omitempty" doc:"You may create connectors where createConnector puts a new one of this list's owner (create on mcpservers there): the organization's namespace, or its public namespace with public; without organization the Platform public namespace once the Change-over is on, else muster's namespace (one that forwards the person's identity always goes to muster's namespace). False when the review is denied, left out when it failed (not known)"`
+}
+
+// reviewConcurrency bounds the access reviews a list asks at once.
+const reviewConcurrency = 8
+
 // List lists the connectors of an organization, or the platform's Public
-// connectors in each place the caller may list them. Platform servers are
-// left out.
-func (s *Service) List(ctx context.Context, o Owner) ([]connector.Connector, error) {
+// connectors in each place the caller may list them, each with what the
+// caller may do with it, and whether the caller may create one in the place
+// the call names. Platform servers are left out.
+func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
 	if err := o.check(); err != nil {
 		return nil, err
 	}
@@ -150,7 +175,7 @@ func (s *Service) List(ctx context.Context, o Owner) ([]connector.Connector, err
 	if err != nil {
 		return nil, err
 	}
-	out := []connector.Connector{}
+	out := &Listing{Connectors: []connector.Connector{}}
 	for _, namespace := range namespaces {
 		list, err := caller.Dynamic.Resource(connector.GVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: connector.NotPlatformServer})
 		if err != nil {
@@ -161,14 +186,32 @@ func (s *Service) List(ctx context.Context, o Owner) ([]connector.Connector, err
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, *c)
+			out.Connectors = append(out.Connectors, *c)
 		}
+	}
+	// A new connector of an organization goes to the namespace listed; a new
+	// Public connector to its place by its spec, which a list has none of.
+	create := s.newPublicPlace(nil)
+	if o.Organization != "" {
+		create = namespaces[0]
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(reviewConcurrency)
+	g.Go(func() (err error) {
+		out.Permissions.CreateConnectors, err = s.may(gctx, caller, create, "", "create")
+		return err
+	})
+	for i := range out.Connectors {
+		g.Go(func() error { return s.permit(gctx, caller, &out.Connectors[i]) })
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
 // Get reads one connector of an organization, or one of the platform's
-// Public connectors where it is.
+// Public connectors where it is, with what the caller may do with it.
 func (s *Service) Get(ctx context.Context, o Owner, name string) (*connector.Connector, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: name is required", apperr.ErrInvalid)
@@ -184,7 +227,27 @@ func (s *Service) Get(ctx context.Context, o Owner, name string) (*connector.Con
 	if err != nil {
 		return nil, err
 	}
-	return s.view(ctx, obj)
+	c, err := s.view(ctx, obj)
+	if err != nil {
+		return nil, err
+	}
+	return c, s.permit(ctx, caller, c)
+}
+
+// permit sets what the caller may do with c: update, which update_connector,
+// suspend_connector, restart_connector and set_connector_approval need, and
+// delete, each asked as the write's own check asks it (may).
+func (s *Service) permit(ctx context.Context, caller *kube.Clients, c *connector.Connector) error {
+	update, err := s.may(ctx, caller, c.Namespace, c.Name, "update")
+	if err != nil {
+		return err
+	}
+	remove, err := s.may(ctx, caller, c.Namespace, c.Name, "delete")
+	if err != nil {
+		return err
+	}
+	c.Permissions = &connector.Permissions{UpdateConnector: update, DeleteConnector: remove}
+	return nil
 }
 
 // view is a stored connector as get and list answer it. Labels a
@@ -603,9 +666,7 @@ func (s *Service) dryRun(w Write) []string {
 // connector exists.
 func (s *Service) authorize(ctx context.Context, caller *kube.Clients, namespace, name string, verbs ...string) error {
 	for _, verb := range verbs {
-		allowed, err := s.allowed(ctx, caller, authorizer.AttributesRecord{
-			Namespace: namespace, Verb: verb, APIGroup: connector.GVR.Group, Resource: connector.GVR.Resource, Name: name, ResourceRequest: true,
-		})
+		allowed, err := s.allowed(ctx, caller, connectorAccess(namespace, name, verb))
 		if err != nil {
 			return err
 		}
@@ -614,6 +675,31 @@ func (s *Service) authorize(ctx context.Context, caller *kube.Clients, namespace
 		}
 	}
 	return nil
+}
+
+// connectorAccess is the request of verb on connectors in namespace (name,
+// when given) that authorize and may ask the API server about.
+func connectorAccess(namespace, name, verb string) authorizer.AttributesRecord {
+	return authorizer.AttributesRecord{
+		Namespace: namespace, Verb: verb, APIGroup: connector.GVR.Group, Resource: connector.GVR.Resource, Name: name, ResourceRequest: true,
+	}
+}
+
+// may answers whether the caller may use verb on connectors in namespace
+// (name, when given), with the review of that verb authorize asks, as a hint
+// for the caller: nil when the review failed, not known. The get a write also
+// asks is not asked here. A refused token fails the call: no review answers,
+// as agent-manager's do.
+func (s *Service) may(ctx context.Context, caller *kube.Clients, namespace, name, verb string) (*bool, error) {
+	allowed, err := s.allowed(ctx, caller, connectorAccess(namespace, name, verb))
+	if errors.Is(err, apperr.ErrAuthRequired) {
+		return nil, err
+	}
+	if err != nil {
+		s.log.DebugContext(ctx, "access review failed", "namespace", namespace, "connector", name, "verb", verb, "error", err)
+		return nil, nil
+	}
+	return &allowed, nil
 }
 
 // refusal is authorize's answer to a caller who may not use verbs on

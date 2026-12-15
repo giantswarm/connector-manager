@@ -63,6 +63,26 @@ type Connector struct {
 	// or set_connector_approval that sends it back as ifMatch is refused when
 	// the connector has changed since. Callers read nothing into it.
 	ETag string `json:"etag,omitempty"`
+	// Permissions is what the caller may do with the connector: get and list
+	// answer it, a write's answer leaves it out.
+	Permissions *Permissions `json:"permissions,omitempty" doc:"What you may do with the connector, on get and list. Each is the answer of one Kubernetes access review asked as you, for the write's own verb on the connector: false when it is denied, left out when the review failed (not known). A hint only: the write also needs get on the connector (for a Public connector, on its name in both places), and every write is still checked as you, admission included"`
+}
+
+// Permissions is what the caller may do with a connector. Each is the answer
+// of one SelfSubjectAccessReview asked with the caller's own token, for the
+// write's own verb with the attributes authorize asks it with; nil, and left
+// out of the answer, when its review failed: not known. The write also needs
+// get on the connector, and for a Public connector get on its name in each
+// place, which a hint does not ask: get_connector has checked them, a list
+// has not.
+type Permissions struct {
+	// UpdateConnector: update on this connector (mcpservers, its namespace
+	// and name), which update_connector, suspend_connector, restart_connector
+	// and set_connector_approval need.
+	UpdateConnector *bool `json:"updateConnector,omitempty" doc:"You may update the connector (update on mcpservers, its namespace and name): updateConnector, setConnectorApproval, suspendConnector and restartConnector"`
+	// DeleteConnector: delete on this connector, which delete_connector
+	// needs.
+	DeleteConnector *bool `json:"deleteConnector,omitempty" doc:"You may delete the connector (delete on mcpservers, its namespace and name): deleteConnector"`
 }
 
 // ETag is obj's opaque version: its uid and generation, which moves on a
