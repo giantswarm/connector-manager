@@ -30,7 +30,7 @@ Every tool takes `organization` and `public`, as agent-manager's tools do; no to
   reports, the `agentPlatform` entry of `status.namespaces`, or with `public`
   `status.capabilities.agentPlatform.publicNamespace`. The person must be admitted to that namespace,
   asked as the person: they may list connectors there, or they may update the Organization. An
-  organization they are not admitted to answers `not_found`, as one that does not exist does, so a
+  organization they are not authorized for answers `not_found`, as one that does not exist does, so a
   person who reads the connectors of a public namespace needs no right on the Organization. The
   namespace must carry the Organization's labels (its name, its UID, and the public label exactly on
   the public one) and be one muster serves (the chart's `namespaces.selector`, equal to muster's

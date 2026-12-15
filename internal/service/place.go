@@ -45,7 +45,7 @@ func (s *Service) newPublicPlace(spec connector.Spec) string {
 
 // ownerNamespace is the namespace of the organization o names, as
 // organization.Resolver finds it with connector-manager's own identity: the
-// caller is admitted when it may list connectors there or update the
+// caller is authorized when it may list connectors there or update the
 // Organization, and muster's namespace and the Platform public namespace are
 // never an organization's. muster must serve it: its
 // mcpServerNamespaceSelector selects it.
