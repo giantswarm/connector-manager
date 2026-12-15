@@ -22,6 +22,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/providers"
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-oauth/security"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -851,9 +852,84 @@ func TestEnvtestConnectors(t *testing.T) {
 			status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {ifMatch}})
 			assert.Equal(t, want, status, string(body))
 		}
+		status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {header.Get("ETag")}})
+		require.Equal(t, http.StatusOK, status, string(body))
+		assert.Equal(t, "second", h.get(platformNS, "versioned").Object["spec"].(map[string]any)["description"], "getConnector's ETag writes the change")
+		status, body, header = h.request("editor", http.MethodGet, "/api/v1/connectors/versioned", nil, nil)
+		require.Equal(t, http.StatusOK, status, string(body))
 		status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned/approval", map[string]any{"approval": map[string]any{"rule": "Block"}}, http.Header{"If-Match": {header.Get("ETag")}})
 		require.Equal(t, http.StatusOK, status, string(body))
 		assert.Equal(t, map[string]any{"rule": "Block"}, h.approval(platformNS, "versioned"))
+	})
+
+	t.Run("etag is mcp-toolkit's: a stale one refuses update_connector and set_connector_approval as a conflict, muster's status does not change it, and it wins over ifMatch", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "etagged", "spec": plainSpec(), "preset": "ask-all"})
+		require.False(t, isErr, text)
+		read := h.connector("etagged")
+		assert.Equal(t, toolkitk8s.ETag(h.get(platformNS, "etagged")), read.ETag, "get answers the helper's etag")
+		assert.True(t, strings.HasPrefix(read.ETag, "W/"), "the etag is weak: %s", read.ETag)
+		text, isErr = h.tool("editor", ToolListConnectors, nil)
+		require.False(t, isErr, text)
+		var listed struct{ Connectors []connector.Connector }
+		require.NoError(t, json.Unmarshal([]byte(text), &listed))
+		found := false
+		for _, c := range listed.Connectors {
+			if c.Name == "etagged" {
+				found = true
+				assert.Equal(t, read.ETag, c.ETag, "list answers get's etag")
+			}
+		}
+		require.True(t, found, "list has the connector")
+
+		// muster's reconciler writes the status after the read: no generation
+		// change, so the etag read before still writes.
+		obj := h.get(platformNS, "etagged")
+		obj.Object["status"] = map[string]any{"restartCount": int64(1)}
+		_, err := h.admin.Resource(connector.GVR).Namespace(platformNS).UpdateStatus(h.ctx, obj, metav1.UpdateOptions{})
+		require.NoError(t, err)
+		first := plainSpec()
+		first["description"] = "first"
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "etagged", "spec": first, "etag": read.ETag})
+		require.False(t, isErr, text)
+		assert.Equal(t, "first", h.get(platformNS, "etagged").Object["spec"].(map[string]any)["description"])
+
+		current := h.connector("etagged").ETag
+		assert.NotEqual(t, read.ETag, current, "a spec change moves the etag")
+		text, isErr = h.tool("editor", ToolSetConnectorApproval, map[string]any{"name": "etagged", "approval": map[string]any{"rule": "Allow"}, "etag": current})
+		require.False(t, isErr, text)
+		assert.Equal(t, map[string]any{"rule": "Allow"}, h.approval(platformNS, "etagged"))
+
+		second := plainSpec()
+		second["description"] = "second"
+		for tool, args := range map[string]map[string]any{
+			ToolUpdateConnector:      {"name": "etagged", "spec": second, "etag": current},
+			ToolSetConnectorApproval: {"name": "etagged", "approval": map[string]any{"rule": "Block"}, "etag": current},
+		} {
+			text, isErr = h.tool("editor", tool, args)
+			require.True(t, isErr, text)
+			assert.Equal(t, "conflict: connector agent-platform/etagged has changed since you read it (etag is not its etag now): read it again with get_connector and make your change on what it holds now", text, tool)
+		}
+		stored := h.get(platformNS, "etagged").Object["spec"].(map[string]any)
+		assert.Equal(t, "first", stored["description"], "nothing was written")
+		assert.Equal(t, map[string]any{"rule": "Allow"}, stored["approval"], "nothing was written")
+
+		// With both, etag decides and a stale ifMatch is ignored.
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "etagged", "spec": second, "etag": h.connector("etagged").ETag, "ifMatch": read.ETag})
+		require.False(t, isErr, text)
+		assert.Equal(t, "second", h.get(platformNS, "etagged").Object["spec"].(map[string]any)["description"])
+		text, isErr = h.tool("editor", ToolSetConnectorApproval, map[string]any{"name": "etagged", "approval": map[string]any{"rule": "Block"}, "etag": h.connector("etagged").ETag, "ifMatch": read.ETag})
+		require.False(t, isErr, text)
+		assert.Equal(t, map[string]any{"rule": "Block"}, h.approval(platformNS, "etagged"))
+
+		// Neither: no check, as before.
+		third := plainSpec()
+		third["description"] = "third"
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "etagged", "spec": third})
+		require.False(t, isErr, text)
+		assert.Equal(t, "third", h.get(platformNS, "etagged").Object["spec"].(map[string]any)["description"])
+		text, isErr = h.tool("editor", ToolSetConnectorApproval, map[string]any{"name": "etagged", "approval": map[string]any{"rule": "Ask"}})
+		require.False(t, isErr, text)
+		assert.Equal(t, map[string]any{"rule": "Ask"}, h.approval(platformNS, "etagged"))
 	})
 
 	t.Run("update_connector keeps approval settings it repeats and refuses others, pointing at set_connector_approval", func(t *testing.T) {

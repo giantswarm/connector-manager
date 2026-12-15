@@ -9,8 +9,6 @@
 package connector
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -18,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -59,9 +58,10 @@ type Connector struct {
 	// ManagedInGit names the Flux Kustomization that applies the connector
 	// from git: a live edit is refused, mode commit changes it there.
 	ManagedInGit string `json:"managedInGit,omitempty"`
-	// ETag is an opaque version of the connector as it was read: an update
-	// or set_connector_approval that sends it back as ifMatch is refused when
-	// the connector has changed since. Callers read nothing into it.
+	// ETag is an opaque, weak version of the connector as it was read: an
+	// update or set_connector_approval that sends it back as etag is refused
+	// with a conflict when the connector has changed since (as ifMatch, the
+	// older name, with precondition_failed). Callers read nothing into it.
 	ETag string `json:"etag,omitempty"`
 	// Permissions is what the caller may do with the connector: get and list
 	// answer it, a write's answer leaves it out.
@@ -85,18 +85,12 @@ type Permissions struct {
 	DeleteConnector *bool `json:"deleteConnector,omitempty" doc:"You may delete the connector (delete on mcpservers, its namespace and name): deleteConnector"`
 }
 
-// ETag is obj's opaque version: its uid and generation, which moves on a
-// change of the spec only, so muster's status updates do not change it, and
-// a connector deleted and created again under its name gets another.
-func ETag(obj *unstructured.Unstructured) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s/%d", obj.GetUID(), obj.GetGeneration()))
-	return base64.RawURLEncoding.EncodeToString(sum[:18])
-}
-
 // FromObject is the connector an MCPServer object holds, header values
-// hidden.
+// hidden. Its etag is mcp-toolkit's (k8s.ETag): weak, built from the
+// object's uid and generation, so muster's status updates do not change it,
+// and a connector deleted and created again under its name gets another.
 func FromObject(obj *unstructured.Unstructured) *Connector {
-	c := &Connector{Name: obj.GetName(), Namespace: obj.GetNamespace(), Spec: Spec{}, ETag: ETag(obj)}
+	c := &Connector{Name: obj.GetName(), Namespace: obj.GetNamespace(), Spec: Spec{}, ETag: toolkitk8s.ETag(obj)}
 	if spec, _, _ := unstructured.NestedMap(obj.Object, "spec"); spec != nil {
 		c.Spec = spec
 	}

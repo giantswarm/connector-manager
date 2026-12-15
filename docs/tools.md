@@ -283,8 +283,12 @@ muster enforces them: Allow runs, Ask asks a person first, Block hides the tool.
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_connector or list_connectors answered: refused (conflict) when the connector changed since; read it again with get_connector",
+      "type": "string"
+    },
     "ifMatch": {
-      "description": "The etag get_connector or list_connectors answered: refused (precondition_failed) when the connector changed since",
+      "description": "Renamed to etag; this name will be removed. Refused (precondition_failed) when the connector changed since; ignored with etag",
       "type": "string"
     },
     "mode": {
@@ -405,8 +409,12 @@ A field passed replaces its whole value; "", [] or {} clears it, null removes it
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
     },
+    "etag": {
+      "description": "The etag get_connector or list_connectors answered: refused (conflict) when the connector changed since; read it again with get_connector",
+      "type": "string"
+    },
     "ifMatch": {
-      "description": "The etag get_connector or list_connectors answered: refused (precondition_failed) when the connector changed since",
+      "description": "Renamed to etag; this name will be removed. Refused (precondition_failed) when the connector changed since; ignored with etag",
       "type": "string"
     },
     "mode": {

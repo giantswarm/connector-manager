@@ -199,15 +199,25 @@ answer says that muster must be upgraded first).
 
 ## Concurrent writes
 
-`get_connector` and `list_connectors` answer an opaque `etag` for each connector, built from its
-uid and generation: muster's status updates do not change it, and a connector deleted and created
-again under its name gets another. Callers read nothing into it. `update_connector` and
-`set_connector_approval` take an optional `ifMatch`: when it is not the connector's etag now, the
-call is refused with `precondition_failed` and nothing is written; read the connector again. REST
-follows RFC 9110 conditional requests: `GET /api/v1/connectors/{name}` answers the etag in an
-`ETag` header, as a quoted entity tag, and the two writes take it in an `If-Match` header (`412`).
-`update_connector` changes only the fields it sends, so an update needs `ifMatch` only when its
-change depends on the values it read.
+`get_connector` and `list_connectors` answer an opaque, weak (`W/`) `etag` for each connector, as
+[AIP-154](https://google.aip.dev/154) describes. mcp-toolkit's `k8s` module builds and checks it
+(`k8s.ETag`, `k8s.CheckETag`) from the connector's uid and generation: muster's status updates do
+not change it, and a connector deleted and created again under its name gets another. Callers read
+nothing into it.
+
+`update_connector` and `set_connector_approval` take an optional `etag`, the one `get_connector`
+or `list_connectors` answered: when it is not the connector's etag now, the call is refused with
+`conflict` and nothing is written; read the connector again with `get_connector`.
+`update_connector` changes only the fields it sends, so an update needs `etag` only when its change
+depends on the values it read.
+
+`ifMatch` is the older name of `etag` and is removed in a later release. Until then it works as
+before: a stale one is refused with `precondition_failed` and nothing is written. A call that sends
+both is checked against `etag` only.
+
+REST follows RFC 9110 conditional requests: `GET /api/v1/connectors/{name}` answers the etag in an
+`ETag` header, as a quoted entity tag, and the two writes take it in an `If-Match` header; a stale
+one is refused with `412 precondition_failed`.
 
 Every change of a stored connector writes the object it read, with that read's
 `resourceVersion`, so a write made by someone else in between is refused with `conflict`, never
