@@ -23,6 +23,7 @@ import (
 	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-oauth/security"
 	"github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
+	orgv1alpha1 "github.com/giantswarm/organization-operator/api/v1alpha1"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
@@ -77,6 +78,9 @@ const (
 // hostedCredential is the credential in the URL of a GitRepository on a host
 // that is not GitHub: no answer and no log line may show it.
 const hostedCredential = "fixture-password"
+
+// organizationsGVR is organization-operator's cluster-scoped Organization.
+var organizationsGVR = orgv1alpha1.GroupVersion.WithResource("organizations")
 
 var (
 	gitopsRepo = forge.Repository{Owner: "giantswarm", Name: "lab-gitops"}
@@ -1122,11 +1126,11 @@ func (h *harness) seedCluster() {
 	clusterRole("not-moved-updater", rbacv1.PolicyRule{APIGroups: group, Resources: mcpservers, ResourceNames: []string{"not-moved"}, Verbs: []string{"update", "patch"}})
 	clusterRole("kagi-key-reader", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"kagi-key"}, Verbs: []string{"get"}})
 	// The rights on acme's Organization of one who manages it.
-	clusterRole("acme-owner", rbacv1.PolicyRule{APIGroups: []string{service.OrganizationGVR.Group}, Resources: []string{service.OrganizationGVR.Resource}, ResourceNames: []string{acme}, Verbs: []string{"get", "update"}})
+	clusterRole("acme-owner", rbacv1.PolicyRule{APIGroups: []string{organizationsGVR.Group}, Resources: []string{organizationsGVR.Resource}, ResourceNames: []string{acme}, Verbs: []string{"get", "update"}})
 	// connector-manager's own: Organizations, namespaces and Flux objects,
 	// read only, as its chart grants them.
 	clusterRole("connector-manager", rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get"}},
-		rbacv1.PolicyRule{APIGroups: []string{service.OrganizationGVR.Group}, Resources: []string{service.OrganizationGVR.Resource}, Verbs: []string{"get"}},
+		rbacv1.PolicyRule{APIGroups: []string{organizationsGVR.Group}, Resources: []string{organizationsGVR.Resource}, Verbs: []string{"get"}},
 		rbacv1.PolicyRule{APIGroups: []string{kustomizationGVR.Group}, Resources: []string{kustomizationGVR.Resource}, Verbs: []string{"get"}},
 		rbacv1.PolicyRule{APIGroups: []string{gitRepositoryGVR.Group}, Resources: []string{gitRepositoryGVR.Resource}, Verbs: []string{"get"}})
 	bind := func(ns, user, role string) {
@@ -1346,16 +1350,16 @@ func (h *harness) organization(name, namespace, publicNamespace string) string {
 	org := &unstructured.Unstructured{Object: map[string]any{
 		"spec": map[string]any{"capabilities": map[string]any{"agentPlatform": map[string]any{"enabled": true}}},
 	}}
-	org.SetGroupVersionKind(service.OrganizationGVR.GroupVersion().WithKind("Organization"))
+	org.SetGroupVersionKind(organizationsGVR.GroupVersion().WithKind("Organization"))
 	org.SetName(name)
-	created, err := h.admin.Resource(service.OrganizationGVR).Create(h.ctx, org, metav1.CreateOptions{})
+	created, err := h.admin.Resource(organizationsGVR).Create(h.ctx, org, metav1.CreateOptions{})
 	require.NoError(t, err)
 	status := map[string]any{"namespaces": []any{map[string]any{"name": namespace, "capability": "agentPlatform"}}}
 	if publicNamespace != "" {
 		status["capabilities"] = map[string]any{"agentPlatform": map[string]any{"publicNamespace": publicNamespace}}
 	}
 	created.Object["status"] = status
-	reported, err := h.admin.Resource(service.OrganizationGVR).UpdateStatus(h.ctx, created, metav1.UpdateOptions{})
+	reported, err := h.admin.Resource(organizationsGVR).UpdateStatus(h.ctx, created, metav1.UpdateOptions{})
 	require.NoError(t, err)
 	kept, _, _ := unstructured.NestedString(reported.Object, "status", "capabilities", "agentPlatform", "publicNamespace")
 	require.Equal(t, publicNamespace, kept, "the CRD keeps the public namespace")
