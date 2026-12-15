@@ -43,8 +43,6 @@ func (k *kubeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
 		_, _ = io.WriteString(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`)
-	case r.URL.Path == "/api/v1/namespaces/"+platformNS:
-		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"`+platformNS+`"}}`)
 	case r.URL.Path == "/apis/muster.giantswarm.io/v1alpha1/namespaces/"+platformNS+"/mcpservers":
 		_, _ = io.WriteString(w, `{"apiVersion":"muster.giantswarm.io/v1alpha1","kind":"MCPServerList","metadata":{},"items":[]}`)
 	default:
@@ -98,7 +96,7 @@ current-context: test
 	require.NoError(t, err)
 
 	log := slog.New(slog.DiscardHandler)
-	svc := service.New(clients, service.Config{DefaultNamespace: platformNS}, log)
+	svc := service.New(clients, service.Config{MusterNamespace: platformNS}, log)
 	srv, err := New(Config{Addr: "127.0.0.1:0", MCPAddr: "127.0.0.1:0", MCPPath: "/mcp", OAuth: &OAuthConfig{Settings: settings}},
 		svc, api.NewMCPServer(svc, buildinfo.Info{Version: "test"}), log)
 	require.NoError(t, err)
@@ -165,7 +163,6 @@ current-context: test
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		assert.Equal(t, []string{"Bearer " + person}, apiServer.seen(reviews))
 		assert.Equal(t, []string{"Bearer " + person}, apiServer.seen(reads))
-		assert.Equal(t, []string{""}, apiServer.seen("/api/v1/namespaces/"+platformNS), "connector-manager reads the namespace as itself")
 	})
 
 	t.Run("MCP: stateless calls, each without initialize or a session, act as the person", func(t *testing.T) {

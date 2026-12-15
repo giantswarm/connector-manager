@@ -19,7 +19,6 @@ import (
 
 	spec "github.com/giantswarm/connector-manager/api"
 	"github.com/giantswarm/connector-manager/internal/apperr"
-	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/connector"
 	"github.com/giantswarm/connector-manager/internal/gitops"
 	"github.com/giantswarm/connector-manager/internal/service"
@@ -33,17 +32,16 @@ const maxBodyBytes = 1 << 20
 // REST serves the JSON API through mcp-toolkit's openapi (huma): the Go types
 // below are the contract, and api/openapi.yaml is generated from them.
 type REST struct {
-	svc   *service.Service
-	build buildinfo.Info
-	log   *slog.Logger
+	svc *service.Service
+	log *slog.Logger
 }
 
 // NewREST builds the REST handler set.
-func NewREST(svc *service.Service, build buildinfo.Info, log *slog.Logger) *REST {
+func NewREST(svc *service.Service, log *slog.Logger) *REST {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &REST{svc: svc, build: build, log: log}
+	return &REST{svc: svc, log: log}
 }
 
 // Register mounts the routes on mux.
@@ -65,10 +63,8 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 		Responses: map[string]*huma.Response{"200": {Description: "The OpenAPI document", Content: map[string]*huma.MediaType{"application/yaml": {}}}},
 	})
 
-	huma.Register(api, operation(http.MethodGet, "getInfo", ToolGetInfo, "/info",
-		"The build, and the namespaces you may read and write connectors in", ""), h.getInfo)
 	huma.Register(api, operation(http.MethodGet, "listConnectors", ToolListConnectors, "/connectors",
-		"List the connectors of a namespace", "Header values are hidden."), h.list)
+		"List an organization's connectors, or the platform's Public connectors", "Header values are hidden. Without `organization`: the Public connectors of each place you may list them in."), h.list)
 	huma.Register(api, writeOperation(api, http.MethodPost, "createConnector", ToolCreateConnector, "/connectors", http.StatusCreated,
 		"Create a connector", "The body needs `preset` or `approval`, the connector's approval settings: a new connector lists no tools yet, so a preset writes its `rule` only. "+
 			"A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. "+
@@ -157,16 +153,28 @@ func writeOperation(api huma.API, method, id, tool, path string, status int, sum
 
 // The inputs.
 
-// NamespaceParam is the namespace query parameter. The inputs' parts are
-// exported: huma reads the members of an exported embedded struct only.
-type NamespaceParam struct {
-	Namespace string `query:"namespace" doc:"The connector's namespace; default muster's"`
+// OwnerParams are the organization and public query parameters. The
+// inputs' parts are exported: huma reads the members of an exported embedded
+// struct only.
+type OwnerParams struct {
+	Organization string `query:"organization" doc:"The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"`
+	Public       bool   `query:"public" doc:"With organization: its public namespace, shared with every person, in place of its own"`
+	// Namespace is the parameter of an earlier release, refused: a client
+	// that still sends it must not act on the platform's Public connectors.
+	Namespace string `query:"namespace" hidden:"true"`
+}
+
+func (p OwnerParams) owner() (service.Owner, error) {
+	if p.Namespace != "" {
+		return service.Owner{}, errNamespaceArgument
+	}
+	return service.Owner{Organization: p.Organization, Public: p.Public}, nil
 }
 
 // NameParams name a connector.
 type NameParams struct {
 	Name string `path:"name" doc:"The connector's name (the MCPServer)"`
-	NamespaceParam
+	OwnerParams
 }
 
 type deleteInput struct {
@@ -177,13 +185,14 @@ type deleteInput struct {
 
 // WriteFields are the members of every write's body.
 type WriteFields struct {
-	Namespace string `json:"namespace,omitempty" doc:"The connector's namespace; default muster's"`
-	DryRun    bool   `json:"dryRun,omitempty" doc:"Write nothing; the API server checks the write as you, and mode commit shows the pull request it would open"`
-	Mode      string `json:"mode,omitempty" doc:"apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from"`
+	Organization string `json:"organization,omitempty" doc:"The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"`
+	Public       bool   `json:"public,omitempty" doc:"With organization: its public namespace, shared with every person, in place of its own"`
+	DryRun       bool   `json:"dryRun,omitempty" doc:"Write nothing; the API server checks the write as you, and mode commit shows the pull request it would open"`
+	Mode         string `json:"mode,omitempty" doc:"apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from"`
 }
 
 func (f WriteFields) write(name string) service.Write {
-	return service.Write{Namespace: f.Namespace, Name: name, Mode: f.Mode, DryRun: f.DryRun}
+	return service.Write{Owner: service.Owner{Organization: f.Organization, Public: f.Public}, Name: name, Mode: f.Mode, DryRun: f.DryRun}
 }
 
 // specObject is the spec member of a create or an update: a JSON object the
@@ -331,10 +340,6 @@ type restartInput struct {
 
 // The outputs.
 
-type infoOutput struct {
-	Body Info
-}
-
 type connectorsOutput struct {
 	Body struct {
 		Connectors []connector.Connector `json:"connectors" doc:"The connectors, header values hidden"`
@@ -364,19 +369,12 @@ func respond(res *service.Result, applied int) *resultOutput {
 	}
 }
 
-func (h *REST) getInfo(ctx context.Context, _ *struct{}) (*infoOutput, error) {
-	namespaces, err := h.svc.Namespaces(ctx)
+func (h *REST) list(ctx context.Context, in *OwnerParams) (*connectorsOutput, error) {
+	owner, err := in.owner()
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
-	return &infoOutput{Body: Info{
-		Version: h.build.Version, Commit: h.build.Commit, Built: h.build.Date, Tools: ToolNames(),
-		DefaultNamespace: h.svc.DefaultNamespace(), Namespaces: namespaces, CommitMode: h.svc.CommitEnabled(),
-	}}, nil
-}
-
-func (h *REST) list(ctx context.Context, in *NamespaceParam) (*connectorsOutput, error) {
-	connectors, err := h.svc.List(ctx, in.Namespace)
+	connectors, err := h.svc.List(ctx, owner)
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
@@ -386,7 +384,11 @@ func (h *REST) list(ctx context.Context, in *NamespaceParam) (*connectorsOutput,
 }
 
 func (h *REST) get(ctx context.Context, in *NameParams) (*connectorOutput, error) {
-	c, err := h.svc.Get(ctx, in.Namespace, in.Name)
+	owner, err := in.owner()
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	c, err := h.svc.Get(ctx, owner, in.Name)
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
@@ -446,7 +448,11 @@ func entityTag(header string) (string, error) {
 }
 
 func (h *REST) deleteConnector(ctx context.Context, in *deleteInput) (*resultOutput, error) {
-	res, err := h.svc.Delete(ctx, service.Write{Namespace: in.Namespace, Name: in.Name, Mode: in.Mode, DryRun: in.DryRun})
+	owner, err := in.owner()
+	if err != nil {
+		return nil, h.problem(ctx, err)
+	}
+	res, err := h.svc.Delete(ctx, service.Write{Owner: owner, Name: in.Name, Mode: in.Mode, DryRun: in.DryRun})
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
@@ -496,11 +502,17 @@ func (h *REST) getOpenAPI(w http.ResponseWriter, _ *http.Request) {
 // apiDescription is the document's info.description.
 const apiDescription = "Connector management for the Giant Swarm Agent Platform. A connector is a muster `MCPServer`; " +
 	"connector-manager creates, changes, suspends, restarts and deletes it as the person who calls, with the person's own ID token at the Kubernetes API, " +
-	"so the person's RBAC and the cluster's admission policies decide. connector-manager's own identity reads namespaces and Flux objects only; " +
+	"so the person's RBAC and the cluster's admission policies decide. connector-manager's own identity reads Organizations, namespaces and Flux objects only; " +
 	"it never reads, creates or deletes a Secret.\n\n" +
-	"Every route takes an optional `namespace`; without it the call acts in muster's own namespace. A namespace muster does not serve " +
-	"(its `mcpServerNamespaceSelector`), or one that does not exist, answers `422 namespace_not_served`. Your permission is checked first: " +
-	"without it every call answers the same `403 forbidden`, whether or not the namespace or the connector exists.\n\n" +
+	"Every route takes `organization` and `public`. `organization` names an organization: its connectors, in the namespace its Organization reports, " +
+	"or with `public` in its public namespace. An organization you are not admitted to (you may not list connectors in that namespace, nor update its Organization) " +
+	"answers `404 not_found`, as one that does not exist does. Without `organization` a route acts on the platform's Public connectors: a new one goes to " +
+	"the Platform public namespace once the installation's Change-over is on, else to muster's namespace, and one that forwards the person's identity always to muster's namespace; " +
+	"an existing one is found where it is. `public` without `organization` is refused, and so is `namespace`. Results carry the connector's `namespace`. " +
+	"An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. " +
+	"Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, " +
+	"whether or not the connector exists. A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: " +
+	"no route shows or changes it.\n\n" +
 	"Every write takes `dryRun` and `mode`:\n" +
 	"- `apply` (default) writes live, as you. A connector managed in git (a Flux Kustomization that applies to this cluster, with no `spec.kubeConfig`, " +
 	"and whose inventory lists it) answers `409 gitops_owned`, pointing at mode commit. Labels of a Kustomization that has recorded no inventory yet " +

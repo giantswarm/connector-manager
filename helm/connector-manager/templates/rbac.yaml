@@ -1,11 +1,12 @@
 {{- if .Values.rbac.create }}
 {{- /*
 connector-manager's own identity reads what it needs before it acts as the
-person: whether a namespace exists and is one muster serves (namespaces), and
-whether Flux applies a connector or its namespace from git, and from which
-repository (Kustomizations, GitRepositories). It writes nothing: every
-connector read and write is the person's, with their own ID token, and it has
-no access to Secrets.
+person: an organization's namespace, as its Organization reports it
+(organizations), whether that namespace carries the Organization's labels and
+is one muster serves (namespaces), and whether Flux applies a connector or its
+namespace from git, and from which repository (Kustomizations,
+GitRepositories). It writes nothing: every connector read and write is the
+person's, with their own ID token, and it has no access to Secrets.
 */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -16,7 +17,10 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
-    verbs: ["get", "list"]
+    verbs: ["get"]
+  - apiGroups: ["security.giantswarm.io"]
+    resources: ["organizations"]
+    verbs: ["get"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
     verbs: ["get"]

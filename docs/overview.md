@@ -12,24 +12,57 @@ Kubernetes API for every connector read and write, so the person's RBAC and the 
 policies decide. Validation is a server-side dry run as the person; connector-manager imports muster's
 API types and copies none of muster's rules.
 
-connector-manager's own ServiceAccount reads namespaces, Flux Kustomizations and GitRepositories,
-and opens credential-api operations. It writes no connector and has no access to Secrets: every
+connector-manager's own ServiceAccount reads Organizations, namespaces, Flux Kustomizations and
+GitRepositories, and opens credential-api operations. It writes no connector and has no access to Secrets: every
 Secret write, dry run and delete is the person's.
 
 A token that carries an actor (an RFC 8693 `act` claim) is refused on every endpoint: an agent
 reaches connector-manager only through muster, which asks the person before an agent's write.
 
-## Namespaces
+## Organizations and Public connectors
 
-Every tool takes an optional `namespace`; without it the call acts in muster's namespace. Another
-namespace must be one muster serves (the chart's `namespaces.selector`, equal to muster's
-`mcpServerNamespaceSelector`). Each call first asks the API server whether the person may use the
-call's verbs on `mcpservers` in the namespace, so a person without them gets the same refusal for an
-existing connector, a missing one and a missing namespace. Then a namespace muster does not serve, or
-that does not exist, is refused before anything is written.
+Every tool takes `organization` and `public`, as agent-manager's tools do; no tool takes a
+`namespace`, and a call that still sends one is refused. Every connector in an answer carries its
+`namespace`.
 
-`get_info` lists the namespaces muster serves that the person may list connectors in, and whether
-they may create connectors there.
+- **An organization's connectors.** `organization` names an Organization. connector-manager resolves
+  it as agent-manager does: its ServiceAccount reads the Organization and the namespace its status
+  reports, the `agentPlatform` entry of `status.namespaces`, or with `public`
+  `status.capabilities.agentPlatform.publicNamespace`. The person must be admitted to that namespace,
+  asked as the person: they may list connectors there, or they may update the Organization. An
+  organization they are not admitted to answers `not_found`, as one that does not exist does, so a
+  person who reads the connectors of a public namespace needs no right on the Organization. The
+  namespace must carry the Organization's labels (its name, its UID, and the public label exactly on
+  the public one) and be one muster serves (the chart's `namespaces.selector`, equal to muster's
+  `mcpServerNamespaceSelector`). An Organization with the Agent Platform off, or whose namespace is
+  not reported or labelled yet, answers `conflict`.
+- **The platform's Public connectors.** Without `organization` a call acts on the platform's Public
+  connectors. They have two places: muster's namespace, and, once the installation's Change-over is
+  on, the Platform public namespace (the chart's `namespaces.public`, `public-agents`). A new one goes
+  to the Platform public namespace then, and to muster's namespace before. One that forwards the
+  person's identity (`family`, `auth.requiredAudiences`, `auth.forwardToken`, `auth.forwardIdentity`,
+  `auth.tokenExchange` or `auth.type: sigv4`, which muster's admission allows in its own namespace
+  only) goes to muster's namespace in both cases. An existing one is found where it is, in either
+  place, and `list_connectors` reads both: each place the person may list connectors in. A call on
+  one name needs `get` in both places, so that no place the person cannot read hides the name there.
+  A create under a name the platform already uses, in either place, is refused, naming what uses it;
+  one name in both places refuses every call on it, and neither object changes, until one is renamed
+  in Git.
+- **Platform servers.** An `MCPServer` with the label `agent-platform.giantswarm.io/tool-group` is a
+  Platform server, not a connector: `list_connectors` and `get_connector` leave it out, and every
+  write refuses it.
+
+Each call asks the API server, as the person, whether they may use the call's verbs on
+`mcpservers`, so a person without them gets `forbidden`, not `not_found`, for an existing connector
+and a missing one alike; the refusal names the verbs and a namespace. In an organization's namespace the verbs are
+checked before the connector is read. For a Public connector `get` is checked in both places before
+it is read, then the call's other verbs where it is found; a name in neither place answers
+`not_found` only to a person who may use those verbs in one of them. A write to an existing
+connector carries the UID and `resourceVersion` of the object it read, so a change made in between,
+or a connector deleted and created again under the name, is a conflict and changes nothing.
+
+The build is in the MCP `serverInfo`. Without commit mode the write tools' `mode` offers `apply`
+only.
 
 ## Connector kinds and Secrets
 
@@ -247,6 +280,7 @@ HTTPRoute exposes `/api/v1/` only.
 
 ## Audit
 
-Every write, refused or not, is logged with the person (issuer and subject), the tool, the namespace,
-the connector, the mode and whether it was a dry run. No part of the spec is logged, and no
+Every write, refused or not, is logged with the person (issuer and subject), the tool, the
+organization and `public`, the namespace (empty when the call was refused before one was found), the
+connector, the mode and whether it was a dry run. No part of the spec is logged, and no
 credential value reaches connector-manager.

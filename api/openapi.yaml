@@ -28,8 +28,8 @@ components:
         mode:
           description: apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from
           type: string
-        namespace:
-          description: The connector's namespace; default muster's
+        organization:
+          description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           type: string
         preset:
           description: A preset muster expands into explicit settings; not with `approval`
@@ -38,6 +38,9 @@ components:
             - allow-all
             - ask-all
           type: string
+        public:
+          description: "With organization: its public namespace, shared with every person, in place of its own"
+          type: boolean
         tools:
           description: "With preset: the connector's tools as muster's catalogue lists them"
           items:
@@ -177,8 +180,8 @@ components:
         name:
           description: The connector's name (the MCPServer)
           type: string
-        namespace:
-          description: The connector's namespace; default muster's
+        organization:
+          description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           type: string
         preset:
           description: A preset muster expands into explicit settings; not with `approval`
@@ -187,6 +190,9 @@ components:
             - allow-all
             - ask-all
           type: string
+        public:
+          description: "With organization: its public namespace, shared with every person, in place of its own"
+          type: boolean
         requestId:
           description: Any new value starts a new key entry after one was cancelled or ended uncertain
           maxLength: 128
@@ -248,51 +254,6 @@ components:
         - code
         - message
       type: object
-    Info:
-      additionalProperties: false
-      properties:
-        built:
-          type: string
-        commit:
-          type: string
-        commitMode:
-          type: boolean
-        defaultNamespace:
-          type: string
-        namespaces:
-          items:
-            $ref: "#/components/schemas/NamespaceAccess"
-          type:
-            - array
-            - "null"
-        tools:
-          items:
-            type: string
-          type:
-            - array
-            - "null"
-        version:
-          type: string
-      required:
-        - version
-        - commit
-        - built
-        - tools
-        - defaultNamespace
-        - namespaces
-        - commitMode
-      type: object
-    NamespaceAccess:
-      additionalProperties: false
-      properties:
-        name:
-          type: string
-        write:
-          type: boolean
-      required:
-        - name
-        - write
-      type: object
     Problem:
       additionalProperties: false
       properties:
@@ -352,9 +313,12 @@ components:
         mode:
           description: apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from
           type: string
-        namespace:
-          description: The connector's namespace; default muster's
+        organization:
+          description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           type: string
+        public:
+          description: "With organization: its public namespace, shared with every person, in place of its own"
+          type: boolean
         suspended:
           description: true (the default) suspends, false resumes
           type: boolean
@@ -368,9 +332,12 @@ components:
         mode:
           description: apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from
           type: string
-        namespace:
-          description: The connector's namespace; default muster's
+        organization:
+          description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           type: string
+        public:
+          description: "With organization: its public namespace, shared with every person, in place of its own"
+          type: boolean
         requestId:
           description: Any new value starts a new key entry after one was cancelled or ended uncertain
           maxLength: 128
@@ -391,15 +358,18 @@ components:
         mode:
           description: apply (the default) writes live, as you. commit checks the write as you, then opens a pull request as you in the repository Flux applies the connector, or its namespace, from
           type: string
-        namespace:
-          description: The connector's namespace; default muster's
+        organization:
+          description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           type: string
+        public:
+          description: "With organization: its public namespace, shared with every person, in place of its own"
+          type: boolean
       type: object
 info:
   description: |-
-    Connector management for the Giant Swarm Agent Platform. A connector is a muster `MCPServer`; connector-manager creates, changes, suspends, restarts and deletes it as the person who calls, with the person's own ID token at the Kubernetes API, so the person's RBAC and the cluster's admission policies decide. connector-manager's own identity reads namespaces and Flux objects only; it never reads, creates or deletes a Secret.
+    Connector management for the Giant Swarm Agent Platform. A connector is a muster `MCPServer`; connector-manager creates, changes, suspends, restarts and deletes it as the person who calls, with the person's own ID token at the Kubernetes API, so the person's RBAC and the cluster's admission policies decide. connector-manager's own identity reads Organizations, namespaces and Flux objects only; it never reads, creates or deletes a Secret.
 
-    Every route takes an optional `namespace`; without it the call acts in muster's own namespace. A namespace muster does not serve (its `mcpServerNamespaceSelector`), or one that does not exist, answers `422 namespace_not_served`. Your permission is checked first: without it every call answers the same `403 forbidden`, whether or not the namespace or the connector exists.
+    Every route takes `organization` and `public`. `organization` names an organization: its connectors, in the namespace its Organization reports, or with `public` in its public namespace. An organization you are not admitted to (you may not list connectors in that namespace, nor update its Organization) answers `404 not_found`, as one that does not exist does. Without `organization` a route acts on the platform's Public connectors: a new one goes to the Platform public namespace once the installation's Change-over is on, else to muster's namespace, and one that forwards the person's identity always to muster's namespace; an existing one is found where it is. `public` without `organization` is refused, and so is `namespace`. Results carry the connector's `namespace`. An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, whether or not the connector exists. A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: no route shows or changes it.
 
     Every write takes `dryRun` and `mode`:
     - `apply` (default) writes live, as you. A connector managed in git (a Flux Kustomization that applies to this cluster, with no `spec.kubeConfig`, and whose inventory lists it) answers `409 gitops_owned`, pointing at mode commit. Labels of a Kustomization that has recorded no inventory yet also answer `409 gitops_owned`: call again once Flux applied it. A connector that Flux applies from a source that gives no commit target (one that is not git, or a GitRepository that follows no branch) answers `409 gitops_owned`, naming the cause.
@@ -414,16 +384,23 @@ openapi: 3.1.0
 paths:
   /api/v1/connectors:
     get:
-      description: Header values are hidden.
+      description: "Header values are hidden. Without `organization`: the Public connectors of each place you may list them in."
       operationId: listConnectors
       parameters:
-        - description: The connector's namespace; default muster's
+        - description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           explode: false
           in: query
-          name: namespace
+          name: organization
           schema:
-            description: The connector's namespace; default muster's
+            description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
             type: string
+        - description: "With organization: its public namespace, shared with every person, in place of its own"
+          explode: false
+          in: query
+          name: public
+          schema:
+            description: "With organization: its public namespace, shared with every person, in place of its own"
+            type: boolean
       responses:
         "200":
           content:
@@ -437,7 +414,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: Error
-      summary: List the connectors of a namespace
+      summary: List an organization's connectors, or the platform's Public connectors
       x-mcp-tool: list_connectors
     post:
       description: "The body needs `preset` or `approval`, the connector's approval settings: a new connector lists no tools yet, so a preset writes its `rule` only. A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. An explicit `false` stays, and muster then waits for a restart (`POST /api/v1/connectors/{name}/restart`)."
@@ -486,13 +463,20 @@ paths:
           schema:
             description: The connector's name (the MCPServer)
             type: string
-        - description: The connector's namespace; default muster's
+        - description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           explode: false
           in: query
-          name: namespace
+          name: organization
           schema:
-            description: The connector's namespace; default muster's
+            description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
             type: string
+        - description: "With organization: its public namespace, shared with every person, in place of its own"
+          explode: false
+          in: query
+          name: public
+          schema:
+            description: "With organization: its public namespace, shared with every person, in place of its own"
+            type: boolean
         - description: Write nothing; the API server checks the delete as you, and mode commit shows the pull request it would open
           explode: false
           in: query
@@ -533,13 +517,20 @@ paths:
           schema:
             description: The connector's name (the MCPServer)
             type: string
-        - description: The connector's namespace; default muster's
+        - description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
           explode: false
           in: query
-          name: namespace
+          name: organization
           schema:
-            description: The connector's namespace; default muster's
+            description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"
             type: string
+        - description: "With organization: its public namespace, shared with every person, in place of its own"
+          explode: false
+          in: query
+          name: public
+          schema:
+            description: "With organization: its public namespace, shared with every person, in place of its own"
+            type: boolean
       responses:
         "200":
           content:
@@ -705,24 +696,6 @@ paths:
           description: Error
       summary: Suspend a connector (spec.suspended), or resume it
       x-mcp-tool: suspend_connector
-  /api/v1/info:
-    get:
-      operationId: getInfo
-      responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Info"
-          description: OK
-        default:
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/Problem"
-          description: Error
-      summary: The build, and the namespaces you may read and write connectors in
-      x-mcp-tool: get_info
   /api/v1/openapi.yaml:
     get:
       operationId: getOpenAPI

@@ -50,7 +50,7 @@ Fully qualified name: the release name when it holds the chart name, else
 {{- end -}}
 
 {{/*
-muster's namespace: where a call that names no namespace acts, and where the
+muster's namespace: a place of the platform's Public connectors, and where the
 registration goes. namespaces.default, else the release namespace.
 */}}
 {{- define "connector-manager.musterNamespace" -}}

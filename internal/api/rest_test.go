@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
-	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/kube"
 	"github.com/giantswarm/connector-manager/internal/service"
 )
@@ -36,7 +35,7 @@ func (unauthenticated) Caller(context.Context) (*kube.Clients, error) {
 // carried.
 func TestRESTRefusals(t *testing.T) {
 	mux := http.NewServeMux()
-	NewREST(service.New(unauthenticated{}, service.Config{DefaultNamespace: "agent-platform"}, nil), buildinfo.Info{Version: "test"}, nil).Register(mux)
+	NewREST(service.New(unauthenticated{}, service.Config{MusterNamespace: "agent-platform"}, nil), nil).Register(mux)
 	const sentinel = "SENTINEL-VALUE"
 	for name, tc := range map[string]struct {
 		method, path, body string

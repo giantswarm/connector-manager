@@ -11,9 +11,10 @@ import (
 
 func TestRedirectURIIsMustersCallbackOfTheConnectorsNamespace(t *testing.T) {
 	oauthClient := connector.NewSecret{Keys: []string{connector.DefaultClientIDKey, connector.DefaultClientSecretKey}}
-	s := New(nil, Config{DefaultNamespace: "agent-platform"}, nil).WithCredentials(CredentialConfig{MusterURL: "https://muster.example.test/"})
+	s := New(nil, Config{MusterNamespace: "agent-platform", PublicNamespace: "public-agents"}, nil).WithCredentials(CredentialConfig{MusterURL: "https://muster.example.test/"})
 	require.Equal(t, "https://muster.example.test/oauth/proxy/callback", s.redirectURI("agent-platform", oauthClient))
 	require.Equal(t, "https://muster.example.test/oauth/ns/org-acme/callback", s.redirectURI("org-acme", oauthClient))
+	require.Equal(t, "https://muster.example.test/oauth/ns/public-agents/callback", s.redirectURI("public-agents", oauthClient), "muster keys a server of the Platform public namespace by its namespace too")
 	require.Empty(t, s.redirectURI("org-acme", connector.NewSecret{Header: "X-API-Key"}), "an API key registers nothing")
 
 	s.WithCredentials(CredentialConfig{MusterURL: "https://muster.example.test", CallbackPath: "/oauth/upstream/callback"})

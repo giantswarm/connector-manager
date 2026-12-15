@@ -20,7 +20,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/giantswarm/connector-manager/internal/api"
-	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/service"
 )
 
@@ -31,8 +30,6 @@ type Config struct {
 	// MCPAddr is the MCP endpoint's address; empty serves no MCP.
 	MCPAddr string
 	MCPPath string
-	// Build is the running binary's identity, which get_info reports.
-	Build buildinfo.Info
 	// ShutdownContext returns the application's shared dependency deadline.
 	ShutdownContext func() context.Context
 	// OAuth, when set, makes both listeners an OAuth 2.1 resource server
@@ -73,7 +70,7 @@ func New(cfg Config, svc *service.Service, mcpSrv *mcpserver.MCPServer, log *slo
 	restMux := http.NewServeMux()
 	s.health.Mount(restMux)
 	routes := http.NewServeMux()
-	api.NewREST(svc, cfg.Build, log).Register(routes)
+	api.NewREST(svc, log).Register(routes)
 	restMux.Handle(api.Prefix+"/", s.guard(routes))
 	if s.oauth != nil {
 		s.oauth.register(restMux)

@@ -7,7 +7,6 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `create_connector` | write |
 | `delete_connector` | write, destructive |
 | `get_connector` | read-only |
-| `get_info` | read-only |
 | `list_connectors` | read-only |
 | `restart_connector` | write |
 | `set_connector_approval` | write, destructive |
@@ -67,8 +66,8 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
       "description": "Name of the connector (the MCPServer)",
       "type": "string"
     },
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
     },
     "preset": {
@@ -79,6 +78,10 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
         "ask-all"
       ],
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     },
     "requestId": {
       "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
@@ -126,9 +129,13 @@ A Secret the connector names stays.
       "description": "Name of the connector (the MCPServer)",
       "type": "string"
     },
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     }
   },
   "required": [
@@ -153,9 +160,13 @@ Header values are hidden; update_connector keeps a header sent back as (hidden).
       "description": "Name of the connector (the MCPServer)",
       "type": "string"
     },
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     }
   },
   "required": [
@@ -165,24 +176,10 @@ Header values are hidden; update_connector keeps a header sent back as (hidden).
 }
 ```
 
-## `get_info`
-
-```text
-Report this server's build and tools, the namespaces you may read connectors in and those you may write.
-```
-
-```json
-{
-  "properties": {},
-  "required": [],
-  "type": "object"
-}
-```
-
 ## `list_connectors`
 
 ```text
-List the connectors of a namespace, with their configuration and muster's status.
+List an organization's connectors, or the platform's Public connectors, with their configuration and muster's status.
 
 Header values are hidden. managedInGit names the Flux Kustomization of a connector managed in git.
 ```
@@ -190,9 +187,13 @@ Header values are hidden. managedInGit names the Flux Kustomization of a connect
 ```json
 {
   "properties": {
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     }
   },
   "required": [],
@@ -225,9 +226,13 @@ Ask muster to reconnect a connector (spec.restartRequestedAt).
       "description": "Name of the connector (the MCPServer)",
       "type": "string"
     },
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     }
   },
   "required": [
@@ -294,8 +299,8 @@ muster enforces them: Allow runs, Ask asks a person first, Block hides the tool.
       "description": "Name of the connector (the MCPServer)",
       "type": "string"
     },
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
     },
     "preset": {
@@ -306,6 +311,10 @@ muster enforces them: Allow runs, Ask asks a person first, Block hides the tool.
         "ask-all"
       ],
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     },
     "tools": {
       "description": "With preset: the connector's tools from muster's catalogue, each {name, annotations}, name without muster's prefix",
@@ -360,9 +369,13 @@ muster disconnects a suspended connector.
       "description": "Name of the connector (the MCPServer)",
       "type": "string"
     },
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     },
     "suspended": {
       "default": true,
@@ -408,9 +421,13 @@ A field passed replaces its whole value; "", [] or {} clears it, null removes it
       "description": "Name of the connector (the MCPServer)",
       "type": "string"
     },
-    "namespace": {
-      "description": "Namespace of the connector; default: muster's namespace (get_info names it and the others you may use)",
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
       "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
     },
     "requestId": {
       "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",

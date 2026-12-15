@@ -37,6 +37,7 @@ type serveOptions struct {
 	mcpPath   string
 
 	namespace         string
+	publicNamespace   string
 	namespaceSelector string
 	kubeconfig        string
 	kubeContext       string
@@ -77,8 +78,9 @@ environment variable named next to it; flags win over the environment.`,
 	f.StringVar(&o.listen, "listen", envOr("CONNECTOR_MANAGER_LISTEN", ":8080"), "Address of the REST API and the health endpoints (CONNECTOR_MANAGER_LISTEN)")
 	f.StringVar(&o.mcpListen, "mcp-listen", envOr("CONNECTOR_MANAGER_MCP_LISTEN", ":8081"), "Address of the MCP endpoint, a listener of its own so the network policy admits muster alone to it; empty serves no MCP (CONNECTOR_MANAGER_MCP_LISTEN)")
 	f.StringVar(&o.mcpPath, "mcp-path", envOr("CONNECTOR_MANAGER_MCP_PATH", "/mcp"), "MCP endpoint path (CONNECTOR_MANAGER_MCP_PATH)")
-	f.StringVar(&o.namespace, "namespace", envOr("CONNECTOR_MANAGER_NAMESPACE", envOr("POD_NAMESPACE", "")), "muster's namespace, where a call that names no namespace acts (CONNECTOR_MANAGER_NAMESPACE, POD_NAMESPACE)")
-	f.StringVar(&o.namespaceSelector, "namespace-selector", envOr("CONNECTOR_MANAGER_NAMESPACE_SELECTOR", ""), "muster's mcpServerNamespaceSelector as JSON (matchLabels, matchExpressions): the other namespaces whose connectors muster serves. Empty or null: none; {}: every namespace (CONNECTOR_MANAGER_NAMESPACE_SELECTOR)")
+	f.StringVar(&o.namespace, "namespace", envOr("CONNECTOR_MANAGER_NAMESPACE", envOr("POD_NAMESPACE", "")), "muster's namespace, a place of the platform's Public connectors (CONNECTOR_MANAGER_NAMESPACE, POD_NAMESPACE)")
+	f.StringVar(&o.publicNamespace, "public-namespace", envOr("CONNECTOR_MANAGER_PUBLIC_NAMESPACE", ""), "The Platform public namespace, where new Public connectors go once the installation's Change-over is on; one that forwards the person's identity still goes to muster's namespace. Empty: new Public connectors go to muster's namespace (CONNECTOR_MANAGER_PUBLIC_NAMESPACE)")
+	f.StringVar(&o.namespaceSelector, "namespace-selector", envOr("CONNECTOR_MANAGER_NAMESPACE_SELECTOR", ""), "muster's mcpServerNamespaceSelector as JSON (matchLabels, matchExpressions): the organizations' namespaces whose connectors muster serves. Empty or null: none; {}: every namespace (CONNECTOR_MANAGER_NAMESPACE_SELECTOR)")
 	f.StringVar(&o.kubeconfig, "kubeconfig", envOr("KUBECONFIG", ""), "Kubeconfig path; empty uses the default loading rules or in-cluster auth (KUBECONFIG)")
 	f.StringVar(&o.kubeContext, "kube-context", envOr("KUBE_CONTEXT", ""), "Kubeconfig context override (KUBE_CONTEXT)")
 	f.BoolVar(&o.inCluster, "in-cluster", envBool("KUBERNETES_IN_CLUSTER", false), "Force in-cluster Kubernetes auth (KUBERNETES_IN_CLUSTER)")
@@ -159,7 +161,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 	if err != nil {
 		return fmt.Errorf("kubernetes: %w", err)
 	}
-	svc := service.New(clients, service.Config{DefaultNamespace: o.namespace, NamespaceSelector: selector}, log)
+	svc := service.New(clients, service.Config{MusterNamespace: o.namespace, PublicNamespace: o.publicNamespace, NamespaceSelector: selector}, log)
 	if o.githubExchangeEndpoint != "" {
 		apiURL := o.githubAPIURL
 		user, err := server.NewGitHubExchange(o.gitHubExchangeConfig(), log)
@@ -194,7 +196,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		mcpOptions = append(mcpOptions, api.WithElicitor(elicitor))
 	}
 	mcpSrv := api.NewMCPServer(svc, build, mcpOptions...)
-	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, Build: build, ShutdownContext: budget.WorkContext}
+	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, ShutdownContext: budget.WorkContext}
 	if o.oauthEnabled {
 		cfg.OAuth = &server.OAuthConfig{Settings: oauthSettings}
 	}
@@ -203,7 +205,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		return err
 	}
 	log.Info("connector-manager starting", "version", build.Version, "commit", build.Commit, "listen", o.listen, "mcpListen", o.mcpListen,
-		"namespace", o.namespace, "namespaceSelector", o.namespaceSelector, "oauth", o.oauthEnabled, "commitMode", svc.CommitEnabled(), "credentialAPI", o.credentialAPIURL != "")
+		"namespace", o.namespace, "publicNamespace", o.publicNamespace, "namespaceSelector", o.namespaceSelector, "oauth", o.oauthEnabled, "commitMode", svc.CommitEnabled(), "credentialAPI", o.credentialAPIURL != "")
 	return srv.Run(ctx)
 }
 
