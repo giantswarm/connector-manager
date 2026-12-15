@@ -15,6 +15,8 @@ import (
 	"github.com/giantswarm/mcp-oauth/oauthtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/client-go/kubernetes/scheme"
 
 	"github.com/giantswarm/connector-manager/internal/api"
 	"github.com/giantswarm/connector-manager/internal/buildinfo"
@@ -28,20 +30,37 @@ const (
 )
 
 // kubeAPI is a Kubernetes API server that records the bearer of every
-// request and allows every access review: the review's decision is the API
-// server's, so what this server must get right is the identity it asks for.
+// request and the verb of every access review, and allows every review: the
+// review's decision is the API server's, so what this server must get right
+// is the identity it asks for.
 type kubeAPI struct {
 	mu      sync.Mutex
 	bearers map[string][]string // path -> Authorization headers
+	verbs   []string            // the verb of each access review
 }
 
 func (k *kubeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	isReview := r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
+	verb := ""
+	if isReview {
+		// The typed client may send protobuf: the scheme's decoder reads
+		// either.
+		body, _ := io.ReadAll(r.Body)
+		if obj, _, err := scheme.Codecs.UniversalDeserializer().Decode(body, nil, nil); err == nil {
+			if review, ok := obj.(*authorizationv1.SelfSubjectAccessReview); ok && review.Spec.ResourceAttributes != nil {
+				verb = review.Spec.ResourceAttributes.Verb
+			}
+		}
+	}
 	k.mu.Lock()
 	k.bearers[r.URL.Path] = append(k.bearers[r.URL.Path], r.Header.Get("Authorization"))
+	if isReview {
+		k.verbs = append(k.verbs, verb)
+	}
 	k.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+	case isReview:
 		_, _ = io.WriteString(w, `{"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview","status":{"allowed":true}}`)
 	case r.URL.Path == "/apis/muster.giantswarm.io/v1alpha1/namespaces/"+platformNS+"/mcpservers":
 		_, _ = io.WriteString(w, `{"apiVersion":"muster.giantswarm.io/v1alpha1","kind":"MCPServerList","metadata":{},"items":[]}`)
@@ -56,10 +75,17 @@ func (k *kubeAPI) seen(path string) []string {
 	return append([]string(nil), k.bearers[path]...)
 }
 
+func (k *kubeAPI) reviewed() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]string(nil), k.verbs...)
+}
+
 func (k *kubeAPI) reset() {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.bearers = map[string][]string{}
+	k.verbs = nil
 }
 
 // TestOAuthActsAsThePerson runs both listeners as the resource server the
@@ -67,8 +93,9 @@ func (k *kubeAPI) reset() {
 // server of its own) against a fake Dex and a recording Kubernetes API: a
 // call without a token gets the challenge that names the protected-resource
 // metadata, a delegated token is refused before any Kubernetes call, and the
-// person's ID token is the bearer of the access review and the read, through
-// REST and through stateless MCP calls.
+// person's ID token is the bearer of the access reviews (the call's check and
+// its permissions) and the read, through REST and through stateless MCP
+// calls.
 func TestOAuthActsAsThePerson(t *testing.T) {
 	idp := oauthtest.New(t)
 	settings := oauthtest.Settings(t, map[string]string{
@@ -157,11 +184,12 @@ current-context: test
 
 	person := idp.IDToken(t, []string{"agent-platform"}, map[string]any{"azp": "agent-platform"})
 
-	t.Run("REST: the person's ID token is the bearer of the review and the read", func(t *testing.T) {
+	t.Run("REST: the person's ID token is the bearer of the reviews and the read", func(t *testing.T) {
 		apiServer.reset()
 		rec := serve(srv.RESTHandler(), http.MethodGet, "/api/v1/connectors", person, "")
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-		assertBearer(t, "Bearer "+person, apiServer.seen(reviews))
+		assert.Equal(t, []string{"list", "create"}, apiServer.reviewed(), "the call's check, then createConnectors")
+		assert.Equal(t, []string{"Bearer " + person, "Bearer " + person}, apiServer.seen(reviews))
 		assert.Equal(t, []string{"Bearer " + person}, apiServer.seen(reads))
 	})
 
@@ -174,17 +202,8 @@ current-context: test
 			assert.NotContains(t, rec.Body.String(), `"isError"`)
 			assert.Contains(t, rec.Body.String(), `\"connectors\": []`)
 		}
-		assertBearer(t, "Bearer "+person, apiServer.seen(reviews))
+		assert.Equal(t, []string{"list", "create", "list", "create"}, apiServer.reviewed(), "each call's check, then its createConnectors")
+		assert.Equal(t, []string{"Bearer " + person, "Bearer " + person, "Bearer " + person, "Bearer " + person}, apiServer.seen(reviews))
 		assert.Equal(t, []string{"Bearer " + person, "Bearer " + person}, apiServer.seen(reads))
 	})
-}
-
-// assertBearer asserts that there were access reviews, the check of the call
-// and those of the permissions it answers, and that each carried bearer.
-func assertBearer(t *testing.T, bearer string, seen []string) {
-	t.Helper()
-	require.NotEmpty(t, seen)
-	for _, got := range seen {
-		assert.Equal(t, bearer, got)
-	}
 }

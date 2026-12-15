@@ -255,7 +255,7 @@ func testOwners(t *testing.T, h *harness) {
 		assert.Equal(t, "forbidden: you may not list connectors (mcpservers.muster.giantswarm.io) in namespace agent-platform or public-agents", text)
 	})
 
-	t.Run("permissions in get, list and REST are true exactly where the matching write is not refused by RBAC", func(t *testing.T) {
+	t.Run("for a caller who may read where it writes, permissions in get, list and REST are true exactly where the matching write is not refused by RBAC", func(t *testing.T) {
 		acmeOwn, acmePublic := map[string]any{"organization": acme}, map[string]any{"organization": acme, "public": true}
 		for _, row := range []struct {
 			user  string
@@ -340,6 +340,33 @@ func testOwners(t *testing.T, h *harness) {
 				} else {
 					assert.True(t, strings.HasPrefix(text, "forbidden: you may not "), "%s: %s: %s", what, tool, text)
 				}
+			}
+		}
+	})
+
+	t.Run("updateConnector is asked on the connector's name: a role that grants update on one name permits that connector only", func(t *testing.T) {
+		text, isErr := h.tool("named-updater", ToolListConnectors, nil)
+		require.False(t, isErr, text)
+		var listing struct {
+			Connectors []struct {
+				Name        string
+				Permissions map[string]any
+			}
+		}
+		require.NoError(t, json.Unmarshal([]byte(text), &listing), text)
+		permissions := map[string]any{}
+		for _, c := range listing.Connectors {
+			permissions[c.Name] = c.Permissions
+		}
+		for name, update := range map[string]bool{"not-moved": true, "existing": false} {
+			assert.Equal(t, map[string]any{"updateConnector": update, "deleteConnector": false}, permissions[name], name)
+			args := callArgs(ToolUpdateConnector, name, nil)
+			args["dryRun"] = true
+			text, isErr := h.tool("named-updater", ToolUpdateConnector, args)
+			if update {
+				assert.False(t, isErr, "%s: %s", name, text)
+			} else {
+				assert.True(t, strings.HasPrefix(text, "forbidden: you may not "), "%s: %s", name, text)
 			}
 		}
 	})

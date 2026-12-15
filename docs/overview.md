@@ -61,6 +61,17 @@ it is read, then the call's other verbs where it is found; a name in neither pla
 connector carries the UID and `resourceVersion` of the object it read, so a change made in between,
 or a connector deleted and created again under the name, is a conflict and changes nothing.
 
+`get_connector` and `list_connectors` tell the person what they may do: each connector carries
+`permissions` with `updateConnector` (for `update_connector`, `suspend_connector`,
+`restart_connector` and `set_connector_approval`) and `deleteConnector`, and a list carries
+`permissions.createConnectors` for the place where `create_connector` puts a new connector of the
+call's owner (an organization's namespace, its public namespace, or where a new Public connector
+goes). Each is one access review of that verb on `mcpservers`, asked as the person with the
+attributes the write's own check uses: `false` when it is denied, left out when the review failed
+(not known). It is a hint: the write also needs `get` on the connector, and for a Public connector
+`get` on its name in both places, which a list does not ask, and every write is still checked as
+the person, admission included. muster's approval prompts are not permissions.
+
 The build is in the MCP `serverInfo`. Without commit mode the write tools' `mode` offers `apply`
 only.
 

@@ -686,9 +686,10 @@ func connectorAccess(namespace, name, verb string) authorizer.AttributesRecord {
 }
 
 // may answers whether the caller may use verb on connectors in namespace
-// (name, when given), with the review authorize asks before that write, as a
-// hint for the caller: nil when the review failed, not known. A refused
-// token fails the call: no review answers, as agent-manager's do.
+// (name, when given), with the review of that verb authorize asks, as a hint
+// for the caller: nil when the review failed, not known. The get a write also
+// asks is not asked here. A refused token fails the call: no review answers,
+// as agent-manager's do.
 func (s *Service) may(ctx context.Context, caller *kube.Clients, namespace, name, verb string) (*bool, error) {
 	allowed, err := s.allowed(ctx, caller, connectorAccess(namespace, name, verb))
 	if errors.Is(err, apperr.ErrAuthRequired) {

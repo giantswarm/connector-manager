@@ -513,8 +513,9 @@ const apiDescription = "Connector management for the Giant Swarm Agent Platform.
 	"An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. " +
 	"Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, " +
 	"whether or not the connector exists. Each connector that `getConnector` and `listConnectors` answer carries `permissions` (`updateConnector`, `deleteConnector`), " +
-	"and a list carries `permissions.createConnectors` for the place it names: each is the answer of a Kubernetes access review asked as you, the review the write itself asks first, " +
-	"`false` when it is denied and left out when the review failed (not known). They are a hint: every write is still checked as you, admission included. " +
+	"and a list carries `permissions.createConnectors` for the place it names: each is the answer of one Kubernetes access review asked as you, for the write's own verb, " +
+	"`false` when it is denied and left out when the review failed (not known). They are a hint: a write also needs `get` on the connector, and for a Public connector `get` on its name in both places, " +
+	"and every write is still checked as you, admission included. " +
 	"A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: " +
 	"no route shows or changes it.\n\n" +
 	"Every write takes `dryRun` and `mode`:\n" +
