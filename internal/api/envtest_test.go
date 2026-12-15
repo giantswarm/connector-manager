@@ -848,10 +848,21 @@ func TestEnvtestConnectors(t *testing.T) {
 		current := h.connector("versioned").ETag
 		assert.NotEqual(t, read.ETag, current)
 		assert.Equal(t, `"`+current+`"`, header.Get("ETag"))
-		for ifMatch, want := range map[string]int{`"` + read.ETag + `"`: http.StatusPreconditionFailed, read.ETag: http.StatusBadRequest} {
+		for ifMatch, want := range map[string]struct {
+			status int
+			code   string
+		}{`"` + read.ETag + `"`: {http.StatusPreconditionFailed, "precondition_failed"}, read.ETag: {http.StatusBadRequest, "invalid_request"}} {
 			status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {ifMatch}})
-			assert.Equal(t, want, status, string(body))
+			assert.Equal(t, want.status, status, string(body))
+			var refusal struct {
+				Error struct {
+					Code string `json:"code"`
+				} `json:"error"`
+			}
+			require.NoError(t, json.Unmarshal(body, &refusal), string(body))
+			assert.Equal(t, want.code, refusal.Error.Code, ifMatch)
 		}
+		assert.Equal(t, "first", h.get(platformNS, "versioned").Object["spec"].(map[string]any)["description"], "a stale If-Match writes nothing")
 		status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {header.Get("ETag")}})
 		require.Equal(t, http.StatusOK, status, string(body))
 		assert.Equal(t, "second", h.get(platformNS, "versioned").Object["spec"].(map[string]any)["description"], "getConnector's ETag writes the change")
@@ -901,13 +912,23 @@ func TestEnvtestConnectors(t *testing.T) {
 
 		second := plainSpec()
 		second["description"] = "second"
-		for tool, args := range map[string]map[string]any{
-			ToolUpdateConnector:      {"name": "etagged", "spec": second, "etag": current},
-			ToolSetConnectorApproval: {"name": "etagged", "approval": map[string]any{"rule": "Block"}, "etag": current},
+		// A stale etag is refused, also when a current ifMatch comes with it:
+		// etag decides.
+		now := h.connector("etagged").ETag
+		update := map[string]any{"name": "etagged", "spec": second, "etag": current}
+		approval := map[string]any{"name": "etagged", "approval": map[string]any{"rule": "Block"}, "etag": current}
+		for _, call := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{ToolUpdateConnector, update},
+			{ToolSetConnectorApproval, approval},
+			{ToolUpdateConnector, withArg(update, "ifMatch", now)},
+			{ToolSetConnectorApproval, withArg(approval, "ifMatch", now)},
 		} {
-			text, isErr = h.tool("editor", tool, args)
+			text, isErr = h.tool("editor", call.tool, call.args)
 			require.True(t, isErr, text)
-			assert.Equal(t, "conflict: connector agent-platform/etagged has changed since you read it (etag is not its etag now): read it again with get_connector and make your change on what it holds now", text, tool)
+			assert.Equal(t, "conflict: connector agent-platform/etagged has changed since you read it (etag is not its etag now): read it again with get_connector and make your change on what it holds now", text, "%s %v", call.tool, call.args)
 		}
 		stored := h.get(platformNS, "etagged").Object["spec"].(map[string]any)
 		assert.Equal(t, "first", stored["description"], "nothing was written")
@@ -1566,6 +1587,13 @@ func (h *harness) connector(name string) connector.Connector {
 func (h *harness) approval(ns, name string) any {
 	h.t.Helper()
 	return h.get(ns, name).Object["spec"].(map[string]any)["approval"]
+}
+
+// withArg is a copy of args with key set to value.
+func withArg(args map[string]any, key string, value any) map[string]any {
+	out := maps.Clone(args)
+	out[key] = value
+	return out
 }
 
 func (h *harness) get(ns, name string) *unstructured.Unstructured {

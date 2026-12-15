@@ -216,8 +216,10 @@ before: a stale one is refused with `precondition_failed` and nothing is written
 both is checked against `etag` only.
 
 REST follows RFC 9110 conditional requests: `GET /api/v1/connectors/{name}` answers the etag in an
-`ETag` header, as a quoted entity tag, and the two writes take it in an `If-Match` header; a stale
-one is refused with `412 precondition_failed`.
+`ETag` header, the etag in double quotes (`"W/…"`), and the two writes take that header value back
+unchanged in an `If-Match` header; a stale one is refused with `412 precondition_failed`. The `W/`
+is part of the opaque value, inside the quotes: it is not RFC 9110's weak form `W/"…"`, which
+`If-Match` refuses with `400`.
 
 Every change of a stored connector writes the object it read, with that read's
 `resourceVersion`, so a write made by someone else in between is refused with `conflict`, never
