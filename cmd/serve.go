@@ -15,7 +15,6 @@ import (
 
 	credentialclient "github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
-	"github.com/giantswarm/mcp-oauth/requeststate"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
@@ -270,7 +269,7 @@ func newElicitor(log *slog.Logger) (*api.Elicitor, error) {
 	if sealer == nil {
 		return nil, errors.New("OAUTH_ENCRYPTION_KEY gives no requestState key")
 	}
-	return mcpgo.New(sealer, mcpgo.WithExpired(func(err error) bool { return errors.Is(err, requeststate.ErrExpired) }), mcpgo.WithLogger(log))
+	return mcpgo.New(sealer, mcpgo.WithLogger(log))
 }
 
 func (o *serveOptions) gitHubExchangeConfig() server.GitHubExchangeConfig {
