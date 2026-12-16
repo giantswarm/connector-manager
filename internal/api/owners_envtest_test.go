@@ -84,7 +84,7 @@ func testOwners(t *testing.T, h *harness) {
 		assert.True(t, strings.HasPrefix(text, "invalid_request: public needs organization"), text)
 	})
 
-	t.Run("a caller not admitted to an organization gets not found, as for one that does not exist; one who may update its Organization is admitted", func(t *testing.T) {
+	t.Run("a caller not authorized for an organization gets not found, as for one that does not exist; one who may update its Organization is authorized", func(t *testing.T) {
 		for _, tool := range append([]string{ToolListConnectors, ToolGetConnector, ToolCreateConnector}, writeTools...) {
 			existing, isErr := h.tool("outsider", tool, callArgs(tool, "shared", map[string]any{"organization": acme}))
 			require.True(t, isErr, existing)
@@ -94,10 +94,10 @@ func testOwners(t *testing.T, h *harness) {
 		}
 		text, isErr := h.tool("orgadmin", ToolGetConnector, map[string]any{"name": "shared", "organization": beta, "public": true})
 		require.True(t, isErr, text)
-		assert.Equal(t, "not_found: organization beta not found", text, "acme's admin is not admitted to beta")
+		assert.Equal(t, "not_found: organization beta not found", text, "acme's admin is not authorized for beta")
 		text, isErr = h.tool("orgowner", ToolListConnectors, map[string]any{"organization": acme})
 		require.True(t, isErr, text)
-		assert.Equal(t, "forbidden: you may not list connectors (mcpservers.muster.giantswarm.io) in namespace org-acme", text, "admitted, then RBAC decides")
+		assert.Equal(t, "forbidden: you may not list connectors (mcpservers.muster.giantswarm.io) in namespace org-acme", text, "authorized for the organization, then RBAC decides")
 		_, described, _ := unstructured.NestedFieldNoCopy(h.get(orgNS, "shared").Object, "spec", "description")
 		assert.False(t, described, "nothing was written")
 	})
@@ -127,20 +127,21 @@ func testOwners(t *testing.T, h *harness) {
 		assert.Equal(t, []string{betaPublicNS + "/shared"}, listed(t, text))
 		text, isErr = h.tool("everyone", ToolListConnectors, map[string]any{"organization": beta})
 		require.True(t, isErr, text)
-		assert.Equal(t, "not_found: organization beta not found", text, "not admitted to beta's own namespace")
+		assert.Equal(t, "not_found: organization beta not found", text, "not authorized for beta's own namespace")
 	})
 
 	t.Run("an organization whose reported namespace does not carry its labels is not ready", func(t *testing.T) {
 		for _, row := range []struct {
 			organization string
 			public       bool
+			namespace    string
 		}{
-			{"stale", false},     // another organization's name
-			{"stale", true},      // another organization's namespace
-			{"renamed", false},   // another Organization's UID
-			{"inward", true},     // no public label on a public namespace
-			{"outward", false},   // the public label on a namespace of its own
-			{"unclaimed", false}, // no UID label
+			{"stale", false, "org-stale"},               // another organization's name
+			{"stale", true, "org-beta"},                 // another organization's namespace
+			{"renamed", false, "org-renamed"},           // another Organization's UID
+			{"inward", true, "org-inward"},              // no public label on a public namespace
+			{"outward", false, "public-agents-outward"}, // the public label on a namespace of its own
+			{"unclaimed", false, "org-unclaimed"},       // no UID label
 		} {
 			space := "namespace"
 			if row.public {
@@ -148,7 +149,7 @@ func testOwners(t *testing.T, h *harness) {
 			}
 			text, isErr := h.tool("cluster-editor", ToolListConnectors, map[string]any{"organization": row.organization, "public": row.public})
 			require.True(t, isErr, text)
-			assert.Equal(t, "conflict: organization "+row.organization+" is not ready yet: agent-platform-operator has not reported its "+space+", or it does not carry the organization's labels; nothing was read or written, try again shortly", text)
+			assert.Equal(t, "conflict: organization "+row.organization+" is not ready yet: its "+space+" "+row.namespace+" does not exist yet or does not carry the organization's labels; nothing was read or written, try again shortly", text)
 		}
 	})
 

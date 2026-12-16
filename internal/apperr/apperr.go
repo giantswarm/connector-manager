@@ -9,7 +9,7 @@ var (
 	// ErrInvalid is a request the caller can correct.
 	ErrInvalid = errors.New("invalid request")
 	// ErrNotFound is a connector that does not exist, or an organization
-	// that does not exist or the caller is not admitted to.
+	// that does not exist or the caller is not authorized for.
 	ErrNotFound = errors.New("not found")
 	// ErrForbidden is a caller whose permissions do not allow the call.
 	ErrForbidden = errors.New("forbidden")

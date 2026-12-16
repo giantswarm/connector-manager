@@ -107,8 +107,13 @@ type Write struct {
 	Name      string
 	Mode      string
 	DryRun    bool
-	// IfMatch is the etag the caller read the connector with: the write is
-	// refused when the connector has changed since. Empty: no precondition.
+	// ETag is the etag the caller read the connector with: the write is
+	// refused as a conflict when the connector has changed since. Empty: no
+	// check.
+	ETag string
+	// IfMatch is ETag's older name, kept for one release: a stale one is
+	// refused as precondition_failed. Ignored when ETag is set. Empty: no
+	// precondition.
 	IfMatch string
 }
 
@@ -477,11 +482,10 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	// resourceVersion, and a delete carries both as preconditions: a change
 	// made after it, a Platform server's label among them, is a conflict,
 	// and a connector deleted and created again under the name in between
-	// is not changed. ifMatch also refuses one made since the caller's own
-	// read.
-	if w.IfMatch != "" && w.IfMatch != connector.ETag(stored) {
-		return nil, fmt.Errorf("%w: connector %s/%s has changed since you read it (ifMatch is not its etag now): read it again with get_connector and make your change on what it holds now",
-			apperr.ErrPreconditionFailed, w.Namespace, w.Name)
+	// is not changed. etag (or ifMatch, its older name) also refuses one made
+	// since the caller's own read.
+	if err := checkETag(*w, stored); err != nil {
+		return nil, err
 	}
 	own := s.clients.Own().Dynamic
 	applied, err := gitops.Applying(ctx, own, stored)
@@ -746,6 +750,24 @@ func (s *Service) audit(ctx context.Context, tool string, w Write, err error) {
 		return
 	}
 	s.log.InfoContext(ctx, "connector write", attrs...)
+}
+
+// checkETag checks the etag a write sent against stored, the connector its
+// own read found, with mcp-toolkit's helper: a stale etag is a conflict. When
+// the write sends no etag, ifMatch, its older name, is checked as before: a
+// stale one is a failed precondition. Neither: no check.
+func checkETag(w Write, stored *unstructured.Unstructured) error {
+	const changed = "connector %s/%s has changed since you read it (%s is not its etag now): read it again with get_connector and make your change on what it holds now"
+	if w.ETag != "" {
+		if err := toolkitk8s.CheckETag(connector.GVR.GroupResource(), w.Name, stored, w.ETag); err != nil {
+			return fmt.Errorf("%w: "+changed, apperr.ErrConflict, w.Namespace, w.Name, "etag")
+		}
+		return nil
+	}
+	if err := toolkitk8s.CheckETag(connector.GVR.GroupResource(), w.Name, stored, w.IfMatch); err != nil {
+		return fmt.Errorf("%w: "+changed, apperr.ErrPreconditionFailed, w.Namespace, w.Name, "ifMatch")
+	}
+	return nil
 }
 
 // kubeError classifies an API server's answer to a call made as the caller.

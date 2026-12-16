@@ -68,13 +68,20 @@ type Committer struct {
 	// reads namespaces, Kustomizations and GitRepositories with it, nothing
 	// else.
 	dyn dynamic.Interface
+	// fluxNamespaces are the namespaces whose Kustomizations a namespace
+	// without Flux labels is followed to by spec.targetNamespace
+	// (flux.WithKustomizationNamespaces).
+	fluxNamespaces []string
 }
 
 // NewCommitter builds a Committer. user fetches the person's user access
 // token for each commit; app is muster's name for the provider App the grant
 // is of, named in refusals. dyn is connector-manager's own client.
-func NewCommitter(remote RemoteFor, app string, user GitHubUser, dyn dynamic.Interface) *Committer {
-	return &Committer{remote: remote, grantApp: app, user: user, dyn: dyn}
+// fluxNamespaces hold the Kustomizations that apply into namespaces Flux does
+// not create, such as agent-platform-operator's of the organization
+// namespaces.
+func NewCommitter(remote RemoteFor, app string, user GitHubUser, dyn dynamic.Interface, fluxNamespaces ...string) *Committer {
+	return &Committer{remote: remote, grantApp: app, user: user, dyn: dyn, fluxNamespaces: fluxNamespaces}
 }
 
 // Result is the pull request a commit opened, or, on a dry run, would open.
@@ -503,17 +510,21 @@ func substitutesFrom(ks *unstructured.Unstructured) bool {
 
 // namespaceTarget is where a connector of namespace goes that no
 // Kustomization applies: the directory of the Kustomization that lists the
-// Namespace in its inventory and applies to this cluster (ForNamespace). A
-// namespace without one, one whose Kustomization moves objects to another
-// namespace (spec.targetNamespace), and one whose Kustomization's source gives
-// no commit target are refused.
+// Namespace in its inventory and applies to this cluster, or, for a Namespace
+// Flux did not create, of the one Kustomization of c.fluxNamespaces that
+// applies into it (ForNamespace). A namespace without one, one whose
+// Kustomization moves objects to another namespace (spec.targetNamespace),
+// one that several Kustomizations apply into, and one whose Kustomization's
+// source gives no commit target are refused.
 func (c *Committer) namespaceTarget(ctx context.Context, namespace string) (target.Target, error) {
-	t, err := flux.NewResolver(c.dyn).ForNamespace(ctx, namespace)
+	t, err := flux.NewResolver(c.dyn, flux.WithKustomizationNamespaces(c.fluxNamespaces...)).ForNamespace(ctx, namespace)
 	switch {
 	case err == nil:
 		return t, nil
 	case errors.Is(err, target.ErrNotApplied):
-		return target.Target{}, fmt.Errorf("%w: namespace %s is not applied from git by a Flux Kustomization whose inventory lists it (%s), so commit mode has no repository to commit to: use mode apply", apperr.ErrInvalid, namespace, reason(err))
+		return target.Target{}, fmt.Errorf("%w: namespace %s is not applied from git by a Flux Kustomization whose inventory lists it or that applies into it (%s), so commit mode has no repository to commit to: use mode apply", apperr.ErrInvalid, namespace, reason(err))
+	case errors.Is(err, target.ErrAmbiguous):
+		return target.Target{}, fmt.Errorf("%w: %s: commit mode has no single directory for namespace %s: use mode apply", apperr.ErrConflict, reason(err), namespace)
 	case errors.Is(err, target.ErrTargetNamespace):
 		return target.Target{}, fmt.Errorf("%w: %s, which would move the connector out of %s: use mode apply", apperr.ErrInvalid, reason(err), namespace)
 	case sourceError(err):
