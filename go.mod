@@ -14,7 +14,7 @@ require (
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	github.com/giantswarm/muster/v5 v5.78.0
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2.
-	github.com/giantswarm/organization-operator v1.6.5-0.20261210083011-27720310c6f7
+	github.com/giantswarm/organization-operator v1.6.5-0.20261215121055-27a39c3e92b2
 	github.com/mark3labs/mcp-go v1.9.0
 	github.com/mark3labs/mcp-go/otel v0.54.0
 	github.com/spf13/cobra v1.10.2
