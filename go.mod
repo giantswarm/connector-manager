@@ -5,7 +5,7 @@ go 1.27.0
 require (
 	filippo.io/age v1.4.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
-	github.com/giantswarm/credential-api/client v0.6.0
+	github.com/giantswarm/credential-api/client v0.8.0
 	github.com/giantswarm/gitops-commit v0.19.0
 	github.com/giantswarm/mcp-oauth v1.37.0
 	github.com/giantswarm/mcp-toolkit v0.20.0
