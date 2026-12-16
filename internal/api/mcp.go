@@ -54,6 +54,7 @@ const (
 	argPreset       = "preset"
 	argApproval     = "approval"
 	argTools        = "tools"
+	argETag         = "etag"
 	argIfMatch      = "ifMatch"
 )
 
@@ -143,10 +144,23 @@ func approvalArgs(presetUse string) mcp.ToolOption {
 	}
 }
 
-// ifMatchArg is the precondition of update_connector and
-// set_connector_approval.
-func ifMatchArg() mcp.ToolOption {
-	return mcp.WithString(argIfMatch, mcp.Description("The etag get_connector or list_connectors answered: refused (precondition_failed) when the connector changed since"))
+// etagArgs are the stale-write check of update_connector and
+// set_connector_approval: etag, and ifMatch, its older name, which a later
+// release removes.
+func etagArgs() mcp.ToolOption {
+	return func(t *mcp.Tool) {
+		mcp.WithString(argETag, mcp.Description("The etag get_connector or list_connectors answered: refused (conflict) when the connector changed since; read it again with get_connector"))(t)
+		mcp.WithString(argIfMatch, mcp.Description("Renamed to etag; this name will be removed. Refused (precondition_failed) when the connector changed since; ignored with etag"))(t)
+	}
+}
+
+// etagOf reads etag and ifMatch into w.
+func etagOf(req mcp.CallToolRequest, w *service.Write) (err error) {
+	if w.ETag, err = stringArg(req, argETag); err != nil {
+		return err
+	}
+	w.IfMatch, err = stringArg(req, argIfMatch)
+	return err
 }
 
 // writeArgs are the dryRun and mode arguments of every write. The mode enum
@@ -213,7 +227,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 				"Approval, suspension, restart and a header sent as (hidden) stay. "+specKinds),
 		nameArg(), ownerArgs(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
-		ifMatchArg(),
+		etagArgs(),
 		requestIDArg(),
 		writeArgs(commit),
 		write(true, true),
@@ -229,7 +243,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			mcp.Items(map[string]any{schemaType: schemaObject, "required": []string{argName}, "properties": map[string]any{
 				argName: map[string]any{schemaType: "string"}, "annotations": map[string]any{schemaType: schemaObject},
 			}})),
-		ifMatchArg(),
+		etagArgs(),
 		writeArgs(commit),
 		write(true, true),
 	), t.setApproval)
@@ -298,7 +312,7 @@ func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*service.R
 	if err != nil {
 		return nil, err
 	}
-	if w.IfMatch, err = stringArg(req, argIfMatch); err != nil {
+	if err = etagOf(req, &w); err != nil {
 		return nil, err
 	}
 	return t.svc.Update(ctx, w, spec)
@@ -309,7 +323,7 @@ func (t *tools) setApproval(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return errResult(err), nil
 	}
-	if w.IfMatch, err = stringArg(req, argIfMatch); err != nil {
+	if err = etagOf(req, &w); err != nil {
 		return errResult(err), nil
 	}
 	args := req.GetArguments()

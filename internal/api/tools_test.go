@@ -3,6 +3,7 @@ package api
 import (
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -71,6 +72,23 @@ func TestToolAnnotations(t *testing.T) {
 		}
 		assert.Contains(t, tool.InputSchema.Properties, argDryRun, name)
 		assert.Contains(t, tool.InputSchema.Properties, argMode, name)
+	}
+}
+
+// TestStaleWriteArguments: update_connector and set_connector_approval take
+// etag and, for one more release, ifMatch, both optional; ifMatch's
+// description names etag as its replacement.
+func TestStaleWriteArguments(t *testing.T) {
+	registered := docsServer().ListTools()
+	for _, name := range []string{ToolUpdateConnector, ToolSetConnectorApproval} {
+		schema := registered[name].Tool.InputSchema
+		assert.Contains(t, schema.Properties, argETag, name)
+		assert.Contains(t, schema.Properties, argIfMatch, name)
+		assert.NotContains(t, schema.Required, argETag, name)
+		assert.NotContains(t, schema.Required, argIfMatch, name)
+		ifMatch, ok := schema.Properties[argIfMatch].(map[string]any)
+		require.True(t, ok, name)
+		assert.True(t, strings.HasPrefix(ifMatch["description"].(string), "Renamed to etag; this name will be removed."), "%s: %v", name, ifMatch["description"])
 	}
 }
 
