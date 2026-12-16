@@ -866,6 +866,17 @@ func TestEnvtestConnectors(t *testing.T) {
 		status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {header.Get("ETag")}})
 		require.Equal(t, http.StatusOK, status, string(body))
 		assert.Equal(t, "second", h.get(platformNS, "versioned").Object["spec"].(map[string]any)["description"], "getConnector's ETag writes the change")
+		// The tag read before the PATCH is stale for the approval now.
+		status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned/approval", map[string]any{"approval": map[string]any{"rule": "Block"}}, http.Header{"If-Match": {header.Get("ETag")}})
+		assert.Equal(t, http.StatusPreconditionFailed, status, string(body))
+		var refusal struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(body, &refusal), string(body))
+		assert.Equal(t, "precondition_failed", refusal.Error.Code)
+		assert.Equal(t, map[string]any{"rule": "Ask"}, h.approval(platformNS, "versioned"), "a stale If-Match writes no approval")
 		status, body, header = h.request("editor", http.MethodGet, "/api/v1/connectors/versioned", nil, nil)
 		require.Equal(t, http.StatusOK, status, string(body))
 		status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned/approval", map[string]any{"approval": map[string]any{"rule": "Block"}}, http.Header{"If-Match": {header.Get("ETag")}})
