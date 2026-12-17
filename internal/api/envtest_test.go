@@ -169,6 +169,9 @@ func TestEnvtestConnectors(t *testing.T) {
 	})
 
 	testOwners(t, h)
+	t.Run("an organization admin rotates one credential shared by two connectors", func(t *testing.T) {
+		testConnectorCredentialRotation(t, h)
+	})
 
 	t.Run("a viewer reads connectors with header values hidden and may not write", func(t *testing.T) {
 		text, isErr := h.tool("viewer", ToolGetConnector, map[string]any{"name": "existing"})

@@ -266,6 +266,8 @@ func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*co
 	if owner := applied.Owner; owner != nil && owner.Unconfirmed == "" {
 		c.ManagedInGit = owner.String()
 	}
+	c.CredentialReferences = connector.CredentialReferences(obj)
+	gitops.MarkAppliedCredentials(ctx, s.clients.Own().Dynamic, applied, c)
 	return c, nil
 }
 
