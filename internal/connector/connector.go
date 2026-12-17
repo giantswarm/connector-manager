@@ -51,10 +51,11 @@ type Spec = map[string]any
 // with header values hidden, muster's status, and the Flux object that
 // applies it from git, if any.
 type Connector struct {
-	Name      string         `json:"name"`
-	Namespace string         `json:"namespace"`
-	Spec      Spec           `json:"spec"`
-	Status    map[string]any `json:"status,omitempty"`
+	Name                 string                `json:"name"`
+	Namespace            string                `json:"namespace"`
+	Spec                 Spec                  `json:"spec"`
+	Status               map[string]any        `json:"status,omitempty"`
+	CredentialReferences []CredentialReference `json:"credentialReferences,omitempty"`
 	// ManagedInGit names the Flux Kustomization that applies the connector
 	// from git: a live edit is refused, mode commit changes it there.
 	ManagedInGit string `json:"managedInGit,omitempty"`
