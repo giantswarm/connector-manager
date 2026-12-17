@@ -6,12 +6,13 @@
 #   https://docs.giantswarm.io/tutorials/fleet-management/app-platform/app-configuration/#basic-values-merging-example
 #
 image:
-  name: "giantswarm/connector-manager"
+  # -- Registry of the image (formerly `registry.domain`).
+  registry: gsoci.azurecr.io
+  # -- Repository of the image (formerly `image.name`).
+  repository: "giantswarm/connector-manager"
   # -- Image tag; empty is the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent  # @schema enum: [Always, IfNotPresent, Never]
-registry:
-  domain: gsoci.azurecr.io
 
 replicaCount: 1
 
@@ -63,6 +64,8 @@ namespaces:
 # the `OAUTH_*` environment by the library. connector-manager is a resource
 # server only: it requires the person's ID token on both listeners, validates
 # it against the OpenID Provider's keys and presents it at the Kubernetes API.
+# It trusts only the issuers `oauth.resourceServer.trustedIssuers` lists:
+# required with oauth.enabled.
 # Off, calls act with the ServiceAccount, which may write no connector: for a
 # local development setup only. With no `oauth.encryptionKey.secretKeyRef.name`,
 # the chart generates this server's own key in
@@ -71,23 +74,25 @@ namespaces:
 # manifests are rendered offline. The schema is the library's `oauth` schema
 # at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two
 # equal.
-oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.8.0/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
+oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.12.2/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
   enabled: true
   authorizationServer:
     # connector-manager runs no authorization server of its own. The public
     # base URL of this server (`OAUTH_ISSUER`) is
     # `oauth.authorizationServer.issuer`, else
-    # `https://<fullname>.<global.domain>`. The trusted issuer is derived from
-    # `oauth.authorizationServer.openIDProvider` (its issuer, else
-    # `global.identity.issuerUrl`; its client ID, else
-    # `global.identity.clientId`; its CA, else `global.identity.ca`) with the
-    # audiences of that client and of `global.identity.kubernetes.audiences`,
-    # unless `oauth.resourceServer.trustedIssuers` lists issuers itself.
+    # `https://<fullname>.<global.domain>`.
     enabled: false
   resourceServer:
     # The authorization servers the protected-resource metadata advertises:
     # the OpenID Provider's issuer. Required with oauth.enabled.
     authorizationServers: []
+    # The issuers whose ID tokens this server accepts. Required with
+    # oauth.enabled: the platform's OpenID Provider (`issuer`, `jwksURI`,
+    # `openIDProvider: true`, its `certificateAuthority` where it has a
+    # private CA) with the audiences of the clients that forward ID tokens:
+    # the portal's client and every audience muster requests for the
+    # Kubernetes API (`muster.mcpServer.auth.requiredAudiences`).
+    trustedIssuers: []
     # The bearer is the person's ID token, not an access token for this
     # resource.
     requireResourceAccessTokens: false
@@ -166,9 +171,9 @@ muster:
       # presents at the Kubernetes API.
       forwardToken: true
       # -- Audiences muster requests at login for the Kubernetes API server;
-      # empty is `global.identity.kubernetes.audiences`. The trusted issuer
-      # must accept each: an audience the derived one does not accept fails
-      # the render until `oauth.resourceServer.trustedIssuers` lists it.
+      # empty is `global.identity.kubernetes.audiences`. The OpenID Provider's
+      # entry in `oauth.resourceServer.trustedIssuers` must list each in its
+      # `audiences`.
       requiredAudiences: []  # @schema item: string
     # -- The registration's tool approval (`spec.approval`). Every tool is
     # listed: reads Allow, writes Ask, since a write can point muster's
@@ -198,6 +203,21 @@ serviceAccount:
 
 networkPolicy:
   enabled: true
+  # -- Further ingress rules (NetworkPolicyIngressRules), after the chart's
+  # own for `musterPeers` and `gatewayPeers`: by default Alloy's scrape of the
+  # metrics port. A list here replaces helm-mcp-lib's default rules.
+  ingress:  # @schema item: object ; itemProperties: {from: {type: array, items: {type: object, additionalProperties: true}}, ports: {type: array, items: {type: object, additionalProperties: true}}}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+              app.kubernetes.io/instance: alloy-metrics
+      ports:
+        - port: metrics
+          protocol: TCP
   # -- Peers admitted to the MCP port: muster's pods.
   musterPeers:  # @schema item: object ; itemProperties: {podSelector: {type: object, additionalProperties: true}, namespaceSelector: {type: object, additionalProperties: true}, ipBlock: {type: object, additionalProperties: true}}
     - podSelector:
@@ -221,6 +241,12 @@ networkPolicy:
             app.kubernetes.io/name: credential-api
     # -- credential-api's container port.
     port: 8080
+
+ciliumNetworkPolicy:  # @schema additionalProperties: true
+  # -- The chart renders no CiliumNetworkPolicy, also when the platform's
+  # cluster values turn this on: helm-mcp-lib's would admit muster from the
+  # release namespace only, and no gateway.
+  enabled: false
 
 httpRoute:
   # -- Expose the REST API (`/api/v1` only) through a Gateway API HTTPRoute.

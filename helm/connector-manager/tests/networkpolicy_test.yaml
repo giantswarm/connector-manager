@@ -11,6 +11,11 @@ set:
   oauth:
     resourceServer:
       authorizationServers: [https://dex.example.test]
+      trustedIssuers:
+        - issuer: https://dex.example.test
+          jwksURI: https://dex.example.test/keys
+          openIDProvider: true
+          audiences: [agent-platform]
 tests:
   - it: renders no CiliumNetworkPolicy, also when the platform's values turn helm-mcp-lib's on, so muster keeps the MCP port
     set:

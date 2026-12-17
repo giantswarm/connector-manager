@@ -12,6 +12,13 @@ global:
 oauth:
   resourceServer:
     authorizationServers: [https://dex.example.test]
+    # The deployer names the platform's OpenID Provider and the audiences of
+    # the clients that forward ID tokens: the portal's and the Kubernetes API's.
+    trustedIssuers:
+      - issuer: https://dex.example.test
+        jwksURI: https://dex.example.test/keys
+        openIDProvider: true
+        audiences: [agent-platform, dex-k8s-authenticator]
 credentials:
   apiURL: http://credential-api.agent-platform.svc:8080
 muster:
