@@ -10,7 +10,7 @@ audiences at login and, with commit mode, lists the GitHub App audience under
 providerApps, so a commit without the person's grant answers grant_required
 naming it.
 */}}
-{{- $values := deepCopy .Values }}
+{{- $values := include "connector-manager.libraryValues" . | fromJson }}
 {{- $_ := set $values.muster.mcpServer "namespace" (include "connector-manager.musterNamespace" .) }}
 {{- $ctx := dict "Values" $values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files }}
 {{- $labels := mergeOverwrite (dict "app" (include "name" .) "muster.giantswarm.io/type" "connector-manager" "agent-platform.giantswarm.io/tool-group" "agent-platform") (.Values.muster.mcpServer.labels | default dict) }}

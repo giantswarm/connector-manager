@@ -1,5 +1,12 @@
 {{- $githubExchange := include "connector-manager.githubTokenExchange" . }}
 {{- /*
+connector-manager accepts the ID tokens of the listed issuers only, whatever
+the other oauth settings: none is derived from the OpenID Provider.
+*/}}
+{{- if and .Values.oauth.enabled (not (dig "resourceServer" "trustedIssuers" list .Values.oauth)) }}
+{{- fail "oauth.resourceServer.trustedIssuers is required with oauth.enabled: list the platform's OpenID Provider (openIDProvider: true) with the audiences of the clients that forward ID tokens" }}
+{{- end }}
+{{- /*
 helm-mcp-lib's Deployment: the container's http and mcp ports, mcp-oauth's
 OAUTH_* environment and its files (the trusted issuers' CAs, this server's own
 key), probes, security contexts and resources. The chart adds the server's
@@ -64,4 +71,12 @@ arguments and the files commit mode and credential-api need.
 {{- if .Values.logging.verbose }}
 {{- $args = append $args "--verbose" }}
 {{- end }}
-{{ include "helm-mcp-lib.deployment" (dict "ctx" . "args" $args "volumeMounts" $mounts "volumes" $volumes) }}
+{{- $ctx := dict "Values" (include "connector-manager.libraryValues" . | fromJson) "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files }}
+{{- $deployment := include "helm-mcp-lib.deployment" (dict "ctx" $ctx "args" $args "volumeMounts" $mounts "volumes" $volumes) | fromYaml }}
+{{- /*
+The server reads Organizations, namespaces and Flux objects as its
+ServiceAccount: the pod mounts its token also when an existing ServiceAccount
+(serviceAccount.create false) turns automounting off.
+*/}}
+{{- $_ := set $deployment.spec.template.spec "automountServiceAccountToken" true }}
+{{ toYaml $deployment }}

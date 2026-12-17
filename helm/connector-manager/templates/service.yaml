@@ -2,4 +2,5 @@
 helm-mcp-lib's Service: the http port (service.port: the REST API and the
 health endpoints), the mcp port (service.mcpPort) and the metrics port.
 */}}
-{{ include "helm-mcp-lib.service" . }}
+{{- $ctx := dict "Values" (include "connector-manager.libraryValues" . | fromJson) "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files }}
+{{ include "helm-mcp-lib.service" $ctx }}

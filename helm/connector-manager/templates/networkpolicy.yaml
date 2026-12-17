@@ -5,26 +5,8 @@ write tools only through muster, which asks the person first. The REST port is
 open to the gateway in front of the HTTPRoute. The kubelet's probes are not
 subject to NetworkPolicy in the common implementations.
 */}}
-{{- $ingress := list }}
-{{- with .Values.networkPolicy.musterPeers }}
-{{- /*
-A peer with a podSelector alone selects pods of the release namespace: when
-muster runs in another one (namespaces.default), the peer is held to it.
-*/}}
-{{- $musterNamespace := include "connector-manager.musterNamespace" $ }}
-{{- $peers := list }}
-{{- range . }}
-{{- $peer := deepCopy . }}
-{{- if and $peer.podSelector (not $peer.namespaceSelector) (ne $musterNamespace $.Release.Namespace) }}
-{{- $_ := set $peer "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $musterNamespace)) }}
-{{- end }}
-{{- $peers = append $peers $peer }}
-{{- end }}
-{{- $ingress = append $ingress (dict "from" $peers "ports" (list (dict "protocol" "TCP" "port" (int $.Values.service.mcpPort)))) }}
-{{- end }}
-{{- with .Values.networkPolicy.gatewayPeers }}
-{{- $ingress = append $ingress (dict "from" . "ports" (list (dict "protocol" "TCP" "port" (int $.Values.service.port)))) }}
-{{- end }}
+{{- $ctx := dict "Values" (include "connector-manager.libraryValues" . | fromJson) "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files }}
+{{- $ingress := include "connector-manager.networkPolicyIngress" . | fromJsonArray }}
 {{- $egress := list }}
 {{- if .Values.credentials.apiURL }}
 {{- $egress = append $egress (dict "to" .Values.networkPolicy.credentialAPI.peers "ports" (list (dict "protocol" "TCP" "port" (int .Values.networkPolicy.credentialAPI.port)))) }}
@@ -32,4 +14,4 @@ muster runs in another one (namespaces.default), the peer is held to it.
 {{- if .Values.networkPolicy.allowEgressHTTPS }}
 {{- $egress = append $egress (dict "to" (list (dict "ipBlock" (dict "cidr" "0.0.0.0/0"))) "ports" (list (dict "protocol" "TCP" "port" 443) (dict "protocol" "TCP" "port" 6443))) }}
 {{- end }}
-{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" . "ingress" $ingress "egress" $egress) }}
+{{ include "helm-mcp-lib.networkPolicy" (dict "ctx" $ctx "ingress" $ingress "egress" $egress) }}

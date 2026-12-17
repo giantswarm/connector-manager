@@ -58,7 +58,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | serviceAccount.create | bool | `true` |  |
 | serviceAccount.name | string | `""` | Name; empty is the release's full name. |
 | networkPolicy.enabled | bool | `true` |  |
-| networkPolicy.ingress | list | `[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"alloy-metrics","app.kubernetes.io/name":"alloy"}}}],"ports":[{"port":"metrics","protocol":"TCP"}]}]` | Further ingress rules (NetworkPolicyIngressRules), after the chart's own for `musterPeers` and `gatewayPeers`: by default Alloy's scrape of the metrics port. A list here replaces helm-mcp-lib's default rules. |
+| networkPolicy.ingress | list | `[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"kube-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"alloy-metrics","app.kubernetes.io/name":"alloy"}}}],"ports":[{"port":"metrics","protocol":"TCP"}]}]` | Further ingress rules (NetworkPolicyIngressRules), after the chart's own for `musterPeers` and `gatewayPeers`: by default Alloy's scrape of the metrics port. helm-mcp-lib's default rules never apply: an empty list or null adds none. |
 | networkPolicy.musterPeers | list | `[{"podSelector":{"matchLabels":{"app.kubernetes.io/name":"muster"}}}]` | Peers admitted to the MCP port: muster's pods. |
 | networkPolicy.gatewayPeers | list | `[]` | Peers admitted to the REST port: the gateway in front of the HTTPRoute. |
 | networkPolicy.allowEgressHTTPS | bool | `true` | Egress to the Kubernetes API, the OpenID Provider's JWKS, muster's broker and GitHub (TCP 443 and 6443). |

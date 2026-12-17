@@ -3,8 +3,12 @@
 package chart_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -128,7 +132,13 @@ func buildDependencies() string {
 func render(t *testing.T, release string, files []string, values ...map[string]any) (rendered, string) {
 	t.Helper()
 	ensureDependencies(t)
-	args := []string{"template", release, chartDir, "--namespace", namespace}
+	return renderChart(t, chartDir, release, files, values...)
+}
+
+// renderChart is render for the chart in dir.
+func renderChart(t *testing.T, dir, release string, files []string, values ...map[string]any) (rendered, string) {
+	t.Helper()
+	args := []string{"template", release, dir, "--namespace", namespace}
 	for _, f := range files {
 		args = append(args, "-f", f)
 	}
@@ -172,6 +182,16 @@ func render(t *testing.T, release string, files []string, values ...map[string]a
 func mustRender(t *testing.T, release string, files []string, values ...map[string]any) rendered {
 	t.Helper()
 	objects, failure := render(t, release, files, values...)
+	if failure != "" {
+		t.Fatalf("helm template failed: %s", failure)
+	}
+	return objects
+}
+
+// mustRenderChart is mustRender for the chart in dir.
+func mustRenderChart(t *testing.T, dir, release string, files []string, values ...map[string]any) rendered {
+	t.Helper()
+	objects, failure := renderChart(t, dir, release, files, values...)
 	if failure != "" {
 		t.Fatalf("helm template failed: %s", failure)
 	}
@@ -262,18 +282,142 @@ func TestChartDependsOnLibraryWithMCPListener(t *testing.T) {
 		t.Errorf("helm-mcp-lib dependency is %q, want 0.12.2 or later", version)
 	}
 
-	for template, library := range map[string]string{
-		"service.yaml":       "helm-mcp-lib.service",
-		"deployment.yaml":    "helm-mcp-lib.deployment",
-		"mcpserver.yaml":     "helm-mcp-lib.musterMCPServer",
-		"networkpolicy.yaml": "helm-mcp-lib.networkPolicy",
+	// Each object must come out of its library template: a copy of the chart
+	// whose library marks what those templates render.
+	marked := markedChart(t, "helm-mcp-lib.service", "helm-mcp-lib.deployment", "helm-mcp-lib.musterMCPServer", "helm-mcp-lib.networkPolicy")
+	objects := mustRenderChart(t, marked, "connector-manager", []string{ciValues})
+	for kind, library := range map[string]string{
+		"Service":       "helm-mcp-lib.service",
+		"Deployment":    "helm-mcp-lib.deployment",
+		"MCPServer":     "helm-mcp-lib.musterMCPServer",
+		"NetworkPolicy": "helm-mcp-lib.networkPolicy",
 	} {
-		data, err := os.ReadFile(filepath.Join(chartDir, "templates", template)) // #nosec G304 -- the chart's own templates
+		var o struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
+		}
+		objects.one(t, kind, &o)
+		if got := o.Metadata.Annotations[markerAnnotation]; got != library {
+			t.Errorf("%s rendered by %q, want %s", kind, got, library)
+		}
+	}
+}
+
+const markerAnnotation = "test.giantswarm.io/rendered-by"
+
+// markedChart copies the chart, with the helm-mcp-lib of Chart.lock unpacked
+// below charts/, and wraps each named library template so that what it
+// renders carries the markerAnnotation with the template's name.
+func markedChart(t *testing.T, templates ...string) string {
+	t.Helper()
+	ensureDependencies(t)
+	dir := filepath.Join(t.TempDir(), "connector-manager")
+	err := filepath.WalkDir(chartDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(chartDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "charts" {
+			return filepath.SkipDir
+		}
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dir, rel), 0o750)
+		}
+		data, err := os.ReadFile(path) // #nosec G304 G122 -- the chart's own files in the repository
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dir, rel), data, 0o600) // #nosec G703 -- a path below the test's temporary directory
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	archives, err := filepath.Glob(filepath.Join(chartDir, "charts", "helm-mcp-lib-*.tgz"))
+	if err != nil || len(archives) != 1 {
+		t.Fatalf("helm-mcp-lib archives in charts/: %v %v", archives, err)
+	}
+	unpack(t, archives[0], filepath.Join(dir, "charts"))
+
+	library := filepath.Join(dir, "charts", "helm-mcp-lib", "templates")
+	files, err := filepath.Glob(filepath.Join(library, "*.tpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range templates {
+		define := `{{- define "` + name + `" -}}`
+		var found bool
+		for _, f := range files {
+			data, err := os.ReadFile(f) // #nosec G304 -- the unpacked library
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), define) {
+				continue
+			}
+			found = true
+			wrapped := strings.Replace(string(data), define, `{{- define "`+name+`.unmarked" -}}`, 1) + `
+{{- define "` + name + `" -}}
+{{- $out := include "` + name + `.unmarked" . | fromYaml -}}
+{{- if $out -}}
+{{- $_ := set $out.metadata "annotations" (merge (dict "` + markerAnnotation + `" "` + name + `") ($out.metadata.annotations | default dict)) -}}
+{{- toYaml $out -}}
+{{- end -}}
+{{- end -}}
+`
+			if err := os.WriteFile(f, []byte(wrapped), 0o600); err != nil { // #nosec G703 -- a library file below the test's temporary directory
+				t.Fatal(err)
+			}
+		}
+		if !found {
+			t.Fatalf("the library defines no %s", name)
+		}
+	}
+	return dir
+}
+
+// unpack extracts a chart archive into dir.
+func unpack(t *testing.T, archive, dir string) {
+	t.Helper()
+	f, err := os.Open(archive) // #nosec G304 -- the chart's dependency archive
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := tar.NewReader(gz)
+	for {
+		h, err := r.Next()
+		if errors.Is(err, io.EOF) {
+			return
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(data), `include "`+library+`"`) {
-			t.Errorf("templates/%s does not include %s", template, library)
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		name := filepath.Clean(h.Name)
+		if !filepath.IsLocal(name) {
+			t.Fatalf("archive entry %q leaves the directory", h.Name)
+		}
+		target := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(io.LimitReader(r, 10<<20))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(target, data, 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -323,23 +467,31 @@ func TestServiceAndContainerServeRESTAndMCP(t *testing.T) {
 	for _, p := range svc.Spec.Ports {
 		ports[p.Name] = p
 	}
-	if ports["http"].Port != 8080 || ports["mcp"].Port != 8081 {
-		t.Errorf("service ports = %+v, want http 8080 and mcp 8081", svc.Spec.Ports)
-	}
 
 	var d appsv1.Deployment
 	objects.one(t, "Deployment", &d)
 	c := d.Spec.Template.Spec.Containers[0]
-	containerPorts := map[string]int32{}
-	for _, p := range c.Ports {
-		containerPorts[p.Name] = p.ContainerPort
-	}
-	for _, p := range svc.Spec.Ports {
-		target := p.TargetPort
-		served := (target.Type == intstr.String && containerPorts[target.StrVal] == p.Port) ||
-			(target.Type == intstr.Int && slices.Contains(mapValues(containerPorts), target.IntVal))
-		if !served {
-			t.Errorf("service port %s targets %s, which the container does not serve (ports %v)", p.Name, target.String(), containerPorts)
+
+	// Each Service port reaches the container port of its own listener, over
+	// TCP: http the REST API (--listen), mcp the MCP endpoint (--mcp-listen).
+	for name, want := range map[string]int32{"http": 8080, "mcp": 8081} {
+		p, ok := ports[name]
+		if !ok {
+			t.Errorf("service has no port %s: %+v", name, svc.Spec.Ports)
+			continue
+		}
+		if p.Port != want || protocol(p.Protocol) != corev1.ProtocolTCP {
+			t.Errorf("service port %s = %d/%s, want %d/TCP", name, p.Port, p.Protocol, want)
+		}
+		var target *corev1.ContainerPort
+		for i, cp := range c.Ports {
+			if (p.TargetPort.Type == intstr.String && cp.Name == p.TargetPort.StrVal) ||
+				(p.TargetPort.Type == intstr.Int && cp.ContainerPort == p.TargetPort.IntVal) {
+				target = &c.Ports[i]
+			}
+		}
+		if target == nil || target.ContainerPort != want || protocol(target.Protocol) != corev1.ProtocolTCP {
+			t.Errorf("service port %s targets %s, container port %+v, want the container's %d/TCP", name, p.TargetPort.String(), target, want)
 		}
 	}
 
@@ -430,12 +582,12 @@ func TestDeploymentArgumentsForAgentPlatform(t *testing.T) {
 	}
 }
 
-func mapValues(m map[string]int32) []int32 {
-	var v []int32
-	for _, p := range m {
-		v = append(v, p)
+// protocol is the protocol of a port, TCP when unset.
+func protocol(p corev1.Protocol) corev1.Protocol {
+	if p == "" {
+		return corev1.ProtocolTCP
 	}
-	return v
+	return p
 }
 
 type mcpServer struct {
@@ -566,10 +718,18 @@ func selectorLabels(s *networkingv1.NetworkPolicyPeer) (pods, namespaces map[str
 }
 
 func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
-	muster := map[string]string{"app.kubernetes.io/name": "muster"}
+	muster := map[string]string{"app.kubernetes.io/name": "muster", "app.kubernetes.io/instance": "platform-muster"}
 	gatewayNamespace := map[string]string{"kubernetes.io/metadata.name": "envoy-gateway-system"}
+	tcp := func(ports []networkingv1.NetworkPolicyPort) bool {
+		for _, p := range ports {
+			if p.Protocol == nil || *p.Protocol != corev1.ProtocolTCP {
+				return false
+			}
+		}
+		return true
+	}
 	credentialAPI := func(r networkingv1.NetworkPolicyEgressRule) bool {
-		if len(r.Ports) != 1 || r.Ports[0].Port == nil || r.Ports[0].Port.IntVal != 8080 || len(r.To) != 1 {
+		if len(r.Ports) != 1 || r.Ports[0].Port == nil || r.Ports[0].Port.IntVal != 8080 || !tcp(r.Ports) || len(r.To) != 1 {
 			return false
 		}
 		pods, namespaces := selectorLabels(&r.To[0])
@@ -584,21 +744,29 @@ func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
 			}
 		}
 		slices.Sort(ports)
-		return len(r.To) == 1 && r.To[0].IPBlock != nil && r.To[0].IPBlock.CIDR == "0.0.0.0/0" && slices.Equal(ports, []int32{443, 6443})
+		return len(r.To) == 1 && r.To[0].IPBlock != nil && r.To[0].IPBlock.CIDR == "0.0.0.0/0" && slices.Equal(ports, []int32{443, 6443}) && tcp(r.Ports)
 	}
 
+	// A muster peer of the deployer's own, distinct from the chart's default.
+	withMusterPeer := func(v map[string]any) map[string]any {
+		v["networkPolicy"].(map[string]any)["musterPeers"] = []any{map[string]any{
+			"podSelector": map[string]any{"matchLabels": muster},
+		}}
+		return v
+	}
 	for _, tc := range []struct {
-		name               string
-		values             map[string]any
-		wantMusterNS       map[string]string
-		wantGateway        bool
-		wantCredentialAPI  bool
-		wantHTTPS          bool
-		credentialAPIValue string
+		name              string
+		values            map[string]any
+		wantMuster        bool
+		wantMusterNS      map[string]string
+		wantGateway       bool
+		wantCredentialAPI bool
+		wantHTTPS         bool
 	}{
 		{
 			name:              "agent-platform values: muster in its own namespace",
-			values:            agentPlatformValues(),
+			values:            withMusterPeer(agentPlatformValues()),
+			wantMuster:        true,
 			wantMusterNS:      map[string]string{"kubernetes.io/metadata.name": "muster"},
 			wantGateway:       true,
 			wantCredentialAPI: true,
@@ -607,43 +775,103 @@ func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
 		{
 			name: "muster in the release namespace, no credential-api, no HTTPS",
 			values: func() map[string]any {
-				v := agentPlatformValues()
+				v := withMusterPeer(agentPlatformValues())
 				delete(v["namespaces"].(map[string]any), "default")
 				delete(v, "credentials")
 				v["networkPolicy"].(map[string]any)["allowEgressHTTPS"] = false
 				return v
 			}(),
+			wantMuster:  true,
 			wantGateway: true,
+		},
+		{
+			name: "networkPolicy.ingress null, muster in its own namespace",
+			values: func() map[string]any {
+				v := withMusterPeer(agentPlatformValues())
+				v["networkPolicy"].(map[string]any)["ingress"] = nil
+				return v
+			}(),
+			wantMuster:        true,
+			wantMusterNS:      map[string]string{"kubernetes.io/metadata.name": "muster"},
+			wantGateway:       true,
+			wantCredentialAPI: true,
+			wantHTTPS:         true,
+		},
+		{
+			name: "no peers and networkPolicy.ingress empty",
+			values: func() map[string]any {
+				v := agentPlatformValues()
+				np := v["networkPolicy"].(map[string]any)
+				np["musterPeers"] = []any{}
+				np["gatewayPeers"] = []any{}
+				np["ingress"] = []any{}
+				return v
+			}(),
+			wantCredentialAPI: true,
+			wantHTTPS:         true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			objects := mustRender(t, "connector-manager", nil, tc.values)
 			var np networkingv1.NetworkPolicy
-			mustRender(t, "connector-manager", nil, tc.values).one(t, "NetworkPolicy", &np)
+			objects.one(t, "NetworkPolicy", &np)
+			var d appsv1.Deployment
+			objects.one(t, "Deployment", &d)
+
+			// The policy applies to connector-manager's pods.
+			pod := d.Spec.Template.Labels
+			if len(np.Spec.PodSelector.MatchLabels) == 0 || len(np.Spec.PodSelector.MatchExpressions) != 0 {
+				t.Errorf("podSelector = %+v, want the Deployment's selector labels", np.Spec.PodSelector)
+			}
+			for k, v := range np.Spec.PodSelector.MatchLabels {
+				if pod[k] != v {
+					t.Errorf("podSelector %s=%s does not select the pods (labels %v)", k, v, pod)
+				}
+			}
+			for _, r := range np.Spec.Ingress {
+				for _, p := range r.Ports {
+					if p.Protocol == nil || *p.Protocol != corev1.ProtocolTCP {
+						t.Errorf("ingress rule %+v admits a port that is not TCP", r)
+					}
+				}
+			}
 
 			mcp := ingressOn(np, 8081)
-			if len(mcp) != 1 || len(mcp[0].From) != 1 {
-				t.Fatalf("ingress rules on the MCP port = %+v, want one with muster's peer", mcp)
-			}
-			pods, namespaces := selectorLabels(&mcp[0].From[0])
-			if !reflect.DeepEqual(pods, muster) || !reflect.DeepEqual(namespaces, tc.wantMusterNS) {
-				t.Errorf("MCP port peer = pods %v in namespaces %v, want pods %v in namespaces %v", pods, namespaces, muster, tc.wantMusterNS)
-			}
-			for _, p := range mcp[0].Ports {
-				if portNumber(p) != 8081 {
-					t.Errorf("the muster rule also admits port %v", p.Port)
+			if !tc.wantMuster {
+				if len(mcp) != 0 {
+					t.Errorf("ingress rules on the MCP port = %+v, want none", mcp)
+				}
+			} else {
+				if len(mcp) != 1 || len(mcp[0].From) != 1 {
+					t.Fatalf("ingress rules on the MCP port = %+v, want one with muster's peer", mcp)
+				}
+				pods, namespaces := selectorLabels(&mcp[0].From[0])
+				if !reflect.DeepEqual(pods, muster) || !reflect.DeepEqual(namespaces, tc.wantMusterNS) {
+					t.Errorf("MCP port peer = pods %v in namespaces %v, want pods %v in namespaces %v", pods, namespaces, muster, tc.wantMusterNS)
+				}
+				for _, p := range mcp[0].Ports {
+					if portNumber(p) != 8081 {
+						t.Errorf("the muster rule also admits port %v", p.Port)
+					}
 				}
 			}
 
 			rest := ingressOn(np, 8080)
-			if len(rest) != 1 || len(rest[0].From) != 1 {
-				t.Fatalf("ingress rules on the REST port = %+v, want one with the gateway's peer", rest)
-			}
-			if _, namespaces := selectorLabels(&rest[0].From[0]); !reflect.DeepEqual(namespaces, gatewayNamespace) {
-				t.Errorf("REST port peer namespaces = %v, want %v", namespaces, gatewayNamespace)
-			}
-			for _, p := range rest[0].Ports {
-				if portNumber(p) != 8080 {
-					t.Errorf("the gateway rule also admits port %v", p.Port)
+			if !tc.wantGateway {
+				if len(rest) != 0 {
+					t.Errorf("ingress rules on the REST port = %+v, want none", rest)
+				}
+			} else {
+				if len(rest) != 1 || len(rest[0].From) != 1 {
+					t.Fatalf("ingress rules on the REST port = %+v, want one with the gateway's peer", rest)
+				}
+				if _, namespaces := selectorLabels(&rest[0].From[0]); !reflect.DeepEqual(namespaces, gatewayNamespace) {
+					t.Errorf("REST port peer namespaces = %v, want %v", namespaces, gatewayNamespace)
+				}
+				for _, p := range rest[0].Ports {
+					if portNumber(p) != 8080 {
+						t.Errorf("the gateway rule also admits port %v", p.Port)
+					}
 				}
 			}
 
@@ -710,15 +938,114 @@ func TestTrustedIssuerIsRequired(t *testing.T) {
 		}
 	})
 
-	t.Run("missing", func(t *testing.T) {
-		values := agentPlatformValues()
-		delete(values["oauth"].(map[string]any)["resourceServer"].(map[string]any), "trustedIssuers")
-		_, failure := render(t, "connector-manager", nil, values)
-		if failure == "" {
-			t.Fatal("rendered without oauth.resourceServer.trustedIssuers, want a failed render")
+	for name, oauth := range map[string]map[string]any{
+		"missing": {},
+		// The library itself checks the issuers only while it runs no
+		// authorization server or relaxes the resource of access tokens.
+		"missing with an authorization server and resource access tokens": {
+			"authorizationServer": map[string]any{
+				"enabled": true,
+				"openIDProvider": map[string]any{
+					"client": map[string]any{"secretKeyRef": map[string]any{"name": "dex-client"}},
+				},
+			},
+			"resourceServer": map[string]any{"requireResourceAccessTokens": true},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			values := agentPlatformValues()
+			delete(values["oauth"].(map[string]any)["resourceServer"].(map[string]any), "trustedIssuers")
+			_, failure := render(t, "connector-manager", nil, values, map[string]any{"oauth": oauth})
+			if failure == "" {
+				t.Fatal("rendered without oauth.resourceServer.trustedIssuers, want a failed render")
+			}
+			if !strings.Contains(failure, "oauth.resourceServer.trustedIssuers") {
+				t.Errorf("render failed with %q, want it to name oauth.resourceServer.trustedIssuers", failure)
+			}
+		})
+	}
+}
+
+// The pod mounts the ServiceAccount's token, which the server's own
+// Kubernetes client reads, also from an existing ServiceAccount that turns
+// automounting off.
+func TestDeploymentMountsServiceAccountToken(t *testing.T) {
+	for name, values := range map[string]map[string]any{
+		"chart's ServiceAccount": {},
+		"existing ServiceAccount": {
+			"serviceAccount": map[string]any{"create": false, "name": "connector-manager-existing"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var d appsv1.Deployment
+			mustRender(t, "connector-manager", []string{ciValues}, values).one(t, "Deployment", &d)
+			spec := d.Spec.Template.Spec
+			if spec.AutomountServiceAccountToken == nil || !*spec.AutomountServiceAccountToken {
+				t.Errorf("automountServiceAccountToken = %v, want true", spec.AutomountServiceAccountToken)
+			}
+			if sa, ok := values["serviceAccount"].(map[string]any); ok && spec.ServiceAccountName != sa["name"] {
+				t.Errorf("serviceAccountName = %q, want %q", spec.ServiceAccountName, sa["name"])
+			}
+		})
+	}
+}
+
+// A REST or MCP port on the metrics listener's port turns the metrics
+// listener off, in the Service, the container and its environment alike.
+func TestListenerOnMetricsPortTurnsMetricsOff(t *testing.T) {
+	for name, service := range map[string]map[string]any{
+		"REST on 9464": {"port": 9464, "mcpPort": 8081},
+		"MCP on 9464":  {"port": 8080, "mcpPort": 9464},
+	} {
+		t.Run(name, func(t *testing.T) {
+			objects := mustRender(t, "connector-manager", []string{ciValues}, map[string]any{"service": service})
+			var svc corev1.Service
+			objects.one(t, "Service", &svc)
+			var d appsv1.Deployment
+			objects.one(t, "Deployment", &d)
+			c := d.Spec.Template.Spec.Containers[0]
+
+			seen := map[int32]string{}
+			for _, p := range svc.Spec.Ports {
+				if other, ok := seen[p.Port]; ok {
+					t.Errorf("service ports %s and %s share %d", other, p.Name, p.Port)
+				}
+				seen[p.Port] = p.Name
+				if p.Name == "metrics" {
+					t.Errorf("service has a metrics port: %+v", svc.Spec.Ports)
+				}
+			}
+			for _, p := range c.Ports {
+				if p.Name == "metrics" {
+					t.Errorf("container has a metrics port: %+v", c.Ports)
+				}
+			}
+			for _, e := range c.Env {
+				if e.Name == "OTEL_METRICS_EXPORTER" && e.Value != "none" {
+					t.Errorf("OTEL_METRICS_EXPORTER = %q, want none", e.Value)
+				}
+				if e.Name == "OTEL_EXPORTER_PROMETHEUS_PORT" {
+					t.Errorf("container env has %s=%s with the metrics listener off", e.Name, e.Value)
+				}
+			}
+		})
+	}
+}
+
+// A memory limit Kubernetes accepts renders as written, also in a form the
+// library's GOMEMLIMIT cannot derive a limit from.
+func TestMemoryLimitInExponentForm(t *testing.T) {
+	var d appsv1.Deployment
+	mustRender(t, "connector-manager", []string{ciValues}, map[string]any{
+		"resources": map[string]any{"limits": map[string]any{"memory": "256e6"}},
+	}).one(t, "Deployment", &d)
+	c := d.Spec.Template.Spec.Containers[0]
+	if got := c.Resources.Limits.Memory().String(); got != "256e6" {
+		t.Errorf("memory limit = %s, want 256e6", got)
+	}
+	for _, e := range c.Env {
+		if e.Name == "GOMEMLIMIT" {
+			t.Errorf("GOMEMLIMIT = %s, want none for a limit the library cannot read", e.Value)
 		}
-		if !strings.Contains(failure, "oauth.resourceServer.trustedIssuers") {
-			t.Errorf("render failed with %q, want it to name oauth.resourceServer.trustedIssuers", failure)
-		}
-	})
+	}
 }

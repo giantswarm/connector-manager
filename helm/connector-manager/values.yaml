@@ -205,7 +205,8 @@ networkPolicy:
   enabled: true
   # -- Further ingress rules (NetworkPolicyIngressRules), after the chart's
   # own for `musterPeers` and `gatewayPeers`: by default Alloy's scrape of the
-  # metrics port. A list here replaces helm-mcp-lib's default rules.
+  # metrics port. helm-mcp-lib's default rules never apply: an empty list or
+  # null adds none.
   ingress:  # @schema item: object ; itemProperties: {from: {type: array, items: {type: object, additionalProperties: true}}, ports: {type: array, items: {type: object, additionalProperties: true}}}
     - from:
         - namespaceSelector:

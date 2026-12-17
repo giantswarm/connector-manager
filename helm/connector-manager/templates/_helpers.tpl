@@ -76,6 +76,63 @@ them.
 {{- end -}}
 
 {{/*
+The values helm-mcp-lib renders from, as JSON: a copy of .Values in which
+- networkPolicy.ingress is always a list the chart chose, so a null or empty
+  value never brings back the library's default rules (muster's and the
+  agentgateway's pods of the release namespace);
+- the metrics listener is off while service.port or service.mcpPort takes its
+  port;
+- GOMEMLIMIT is not derived from a memory limit the library cannot read (an
+  exponent such as 256e6), which Kubernetes still receives as written.
+It carries the OAuth encryption key resolved on the root context, so the pods'
+checksum and the generated Secret agree. Call with the root context:
+
+  {{- $ctx := dict "Values" (include "connector-manager.libraryValues" . | fromJson) "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files }}
+*/}}
+{{- define "connector-manager.libraryValues" -}}
+{{- $_ := include "helm-mcp-lib.oauth.encryptionKey" . -}}
+{{- $values := deepCopy .Values -}}
+{{- $networkPolicy := $values.networkPolicy | default dict -}}
+{{- $_ = set $values "networkPolicy" $networkPolicy -}}
+{{- $_ = set $networkPolicy "ingress" (.Values.networkPolicy.ingress | default list) -}}
+{{- $metrics := include "helm-mcp-lib.metrics.values" . | fromJson -}}
+{{- if and $metrics.enabled (has (int $metrics.port) (list (int .Values.service.port) (int .Values.service.mcpPort))) -}}
+{{- $_ = set $values "observability" (mergeOverwrite (deepCopy (.Values.observability | default dict)) (dict "metrics" (dict "enabled" false))) -}}
+{{- end -}}
+{{- $memory := dig "limits" "memory" "" (.Values.resources | default dict) -}}
+{{- if and (kindIs "string" $memory) $memory (not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $memory)) -}}
+{{- $_ = set $values "goSettings" (mergeOverwrite (deepCopy (.Values.goSettings | default dict)) (dict "goMemLimitFactor" -1)) -}}
+{{- end -}}
+{{- toJson $values -}}
+{{- end -}}
+
+{{/*
+The chart's NetworkPolicy ingress rules, as JSON: muster's peers on the MCP
+port and the gateway's on the REST port. A peer with a
+podSelector alone selects pods of the release namespace: when muster runs in
+another one (namespaces.default), the peer is held to it.
+*/}}
+{{- define "connector-manager.networkPolicyIngress" -}}
+{{- $ingress := list -}}
+{{- with .Values.networkPolicy.musterPeers -}}
+{{- $musterNamespace := include "connector-manager.musterNamespace" $ -}}
+{{- $peers := list -}}
+{{- range . -}}
+{{- $peer := deepCopy . -}}
+{{- if and $peer.podSelector (not $peer.namespaceSelector) (ne $musterNamespace $.Release.Namespace) -}}
+{{- $_ := set $peer "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $musterNamespace)) -}}
+{{- end -}}
+{{- $peers = append $peers $peer -}}
+{{- end -}}
+{{- $ingress = append $ingress (dict "from" $peers "ports" (list (dict "protocol" "TCP" "port" (int $.Values.service.mcpPort)))) -}}
+{{- end -}}
+{{- with .Values.networkPolicy.gatewayPeers -}}
+{{- $ingress = append $ingress (dict "from" . "ports" (list (dict "protocol" "TCP" "port" (int $.Values.service.port)))) -}}
+{{- end -}}
+{{- toJson $ingress -}}
+{{- end -}}
+
+{{/*
 "true" when commit mode is on (github.tokenExchange.tokenEndpoint), after
 refusing an incomplete configuration.
 */}}

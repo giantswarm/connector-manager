@@ -866,7 +866,7 @@
                 },
                 "ingress": {
                     "type": "array",
-                    "description": "Further ingress rules (NetworkPolicyIngressRules), after the chart's own for `musterPeers` and `gatewayPeers`: by default Alloy's scrape of the metrics port. A list here replaces helm-mcp-lib's default rules.",
+                    "description": "Further ingress rules (NetworkPolicyIngressRules), after the chart's own for `musterPeers` and `gatewayPeers`: by default Alloy's scrape of the metrics port. helm-mcp-lib's default rules never apply: an empty list or null adds none.",
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
