@@ -24,13 +24,14 @@ import (
 
 // MCP tool names. Through muster they appear as x_<server>_<tool>.
 const (
-	ToolListConnectors   = "list_connectors"
-	ToolGetConnector     = "get_connector"
-	ToolCreateConnector  = "create_connector"
-	ToolUpdateConnector  = "update_connector"
-	ToolDeleteConnector  = "delete_connector"
-	ToolSuspendConnector = "suspend_connector"
-	ToolRestartConnector = "restart_connector"
+	ToolListConnectors    = "list_connectors"
+	ToolGetConnector      = "get_connector"
+	ToolCreateConnector   = "create_connector"
+	ToolUpdateConnector   = "update_connector"
+	ToolReplaceCredential = service.ReplaceCredentialTool
+	ToolDeleteConnector   = "delete_connector"
+	ToolSuspendConnector  = "suspend_connector"
+	ToolRestartConnector  = "restart_connector"
 
 	ToolSetConnectorApproval = "set_connector_approval"
 )
@@ -39,6 +40,7 @@ const (
 func ToolNames() []string {
 	return []string{
 		ToolListConnectors, ToolGetConnector, ToolCreateConnector, ToolUpdateConnector,
+		ToolReplaceCredential,
 		ToolSetConnectorApproval, ToolDeleteConnector, ToolSuspendConnector, ToolRestartConnector,
 	}
 }
@@ -233,6 +235,13 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		write(true, true),
 	), t.credentials.run(t.update))
 
+	s.AddTool(mcp.NewTool(ToolReplaceCredential,
+		tooldescmcpgo.Describe("Replace an existing shared connector credential.",
+			"Name the Secret in name. Enter the replacement through credential-api. In commit mode the pull request changes the encrypted Secret only."),
+		mcp.WithString(argName, mcp.Required(), mcp.Description("Existing connector credential Secret name")),
+		ownerArgs(), requestIDArg(), writeArgs(commit), write(true, true),
+	), t.credentials.run(t.replaceCredential))
+
 	s.AddTool(mcp.NewTool(ToolSetConnectorApproval,
 		tooldescmcpgo.Describe("Set a connector's approval settings (spec.approval), as you: per tool Allow, Ask or Block, and a rule for the rest.",
 			"muster enforces them: Allow runs, Ask asks a person first, Block hides the tool. Pass approval, or a preset that expands, once, from tools: "+
@@ -316,6 +325,14 @@ func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*service.R
 		return nil, err
 	}
 	return t.svc.Update(ctx, w, spec)
+}
+
+func (t *tools) replaceCredential(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
+	write, err := writeOf(req)
+	if err != nil {
+		return nil, err
+	}
+	return t.svc.ReplaceCredential(ctx, write)
 }
 
 func (t *tools) setApproval(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
