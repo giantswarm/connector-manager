@@ -8,14 +8,14 @@ require (
 	github.com/giantswarm/credential-api/client v0.8.0
 	github.com/giantswarm/gitops-commit v0.19.0
 	github.com/giantswarm/mcp-oauth v1.42.0
-	github.com/giantswarm/mcp-toolkit v0.21.1
+	github.com/giantswarm/mcp-toolkit v0.23.6
 	github.com/giantswarm/mcp-toolkit/k8s v0.4.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
 	github.com/giantswarm/muster/v5 v5.79.0
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2.
 	github.com/giantswarm/organization-operator v1.6.5-0.20261217080537-2eac88742d2b
-	github.com/mark3labs/mcp-go v1.9.0
+	github.com/mark3labs/mcp-go v1.10.0
 	github.com/mark3labs/mcp-go/otel v0.54.0
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
