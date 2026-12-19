@@ -1,168 +1,91 @@
-{{- include "connector-manager.trimIssuers" . }}
 {{- $githubExchange := include "connector-manager.githubTokenExchange" . }}
-{{- include "connector-manager.oauthCheck" . }}
 {{- /*
-mcp-oauth's OAUTH_* environment and its files (the OpenID Provider's CA, this
-server's own key) are helm-mcp-lib's, from .Values.oauth.
+connector-manager accepts the ID tokens of the listed issuers only, whatever
+the other oauth settings: none is derived from the OpenID Provider.
 */}}
-{{- $oauthMounts := include "helm-mcp-lib.oauth.volumeMounts" . | fromYamlArray }}
-{{- $oauthVolumes := include "helm-mcp-lib.oauth.volumes" . | fromYamlArray }}
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ include "connector-manager.fullname" . }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    {{- include "labels.common" . | nindent 4 }}
-spec:
-  replicas: {{ .Values.replicaCount }}
-  selector:
-    matchLabels:
-      {{- include "labels.selector" . | nindent 6 }}
-  template:
-    metadata:
-      {{- /* Every replica restarts together on a new generated key. */}}
-      {{- with (include "helm-mcp-lib.oauth.encryptionKey" . | fromJson).checksum }}
-      annotations:
-        checksum/oauth-encryption-key: {{ . }}
-      {{- end }}
-      labels:
-        {{- include "labels.common" . | nindent 8 }}
-    spec:
-      serviceAccountName: {{ include "connector-manager.serviceAccountName" . }}
-      {{- /* The ServiceAccount reads Organizations, namespaces and Flux objects. */}}
-      automountServiceAccountToken: true
-      securityContext:
-        {{- include "helm-mcp-lib.podSecurityContext" . | nindent 8 }}
-      containers:
-        - name: {{ .Chart.Name }}
-          image: "{{ .Values.registry.domain }}/{{ .Values.image.name }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
-          args:
-            - serve
-            - --listen=:{{ .Values.service.port }}
-            - --mcp-listen=:{{ .Values.service.mcpPort }}
-            - --mcp-path={{ .Values.mcp.path }}
-            - --namespace={{ include "connector-manager.musterNamespace" . }}
-            {{- with .Values.namespaces.public }}
-            - --public-namespace={{ . }}
-            {{- end }}
-            {{- with .Values.namespaces.flux }}
-            - --flux-namespace={{ . }}
-            {{- end }}
-            {{- /* {} selects every namespace: only null selects none. */}}
-            {{- if not (kindIs "invalid" .Values.namespaces.selector) }}
-            - --namespace-selector={{ toJson .Values.namespaces.selector }}
-            {{- end }}
-            {{- if .Values.oauth.enabled }}
-            - --enable-oauth
-            {{- end }}
-            {{- if $githubExchange }}
-            {{- with .Values.github.tokenExchange }}
-            - --github-token-exchange-endpoint={{ .tokenEndpoint }}
-            - --github-token-exchange-audience={{ .audience }}
-            {{- if .clientID }}
-            - --github-token-exchange-client-id={{ .clientID }}
-            {{- else }}
-            - --github-token-exchange-client-id-file=/etc/connector-manager/github-token-exchange/client-id
-            {{- end }}
-            - --github-token-exchange-client-secret-file=/etc/connector-manager/github-token-exchange/client-secret
-            {{- if .caSecretName }}
-            - --github-token-exchange-ca-file=/etc/connector-manager/github-token-exchange-ca/ca.crt
-            {{- end }}
-            {{- end }}
-            - --github-api-url={{ .Values.github.apiURL }}
-            {{- end }}
-            {{- with .Values.credentials.apiURL }}
-            {{- if not $.Values.oauth.enabled }}
-            {{- fail "credentials.apiURL requires oauth.enabled: the person who enters a key is the caller" }}
-            {{- end }}
-            - {{ printf "--credential-api-url=%s" . | quote }}
-            - --credential-api-token-file=/var/run/secrets/connector-manager/credential-api/token
-            {{- end }}
-            {{- with .Values.muster.url }}
-            - {{ printf "--muster-url=%s" . | quote }}
-            {{- end }}
-            - {{ printf "--muster-oauth-callback-path=%s" .Values.muster.oauthCallbackPath | quote }}
-            {{- if .Values.logging.verbose }}
-            - --verbose
-            {{- end }}
-          env:
-            - name: POD_NAMESPACE
-              valueFrom:
-                fieldRef:
-                  fieldPath: metadata.namespace
-            {{- /*
-            mcp-oauth as a resource server only: muster forwards the person's
-            ID token and the portal sends it; both are validated against the
-            OpenID Provider's keys, and the token is what the Kubernetes API
-            sees. connector-manager runs no authorization server of its own.
-            */}}
-            {{- with include "helm-mcp-lib.oauth.env" . | fromYamlArray }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-          ports:
-            - name: http
-              containerPort: {{ .Values.service.port }}
-              protocol: TCP
-            - name: mcp
-              containerPort: {{ .Values.service.mcpPort }}
-              protocol: TCP
-          livenessProbe:
-            httpGet:
-              path: /healthz
-              port: http
-          readinessProbe:
-            httpGet:
-              path: /readyz
-              port: http
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or $oauthMounts $githubExchange .Values.credentials.apiURL }}
-          volumeMounts:
-            {{- with $oauthMounts }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
-            {{- if $githubExchange }}
-            - name: github-token-exchange
-              mountPath: /etc/connector-manager/github-token-exchange
-              readOnly: true
-            {{- if .Values.github.tokenExchange.caSecretName }}
-            - name: github-token-exchange-ca
-              mountPath: /etc/connector-manager/github-token-exchange-ca
-              readOnly: true
-            {{- end }}
-            {{- end }}
-            {{- if .Values.credentials.apiURL }}
-            - name: credential-api-token
-              mountPath: /var/run/secrets/connector-manager/credential-api
-              readOnly: true
-            {{- end }}
-          {{- end }}
-      {{- if or $oauthVolumes $githubExchange .Values.credentials.apiURL }}
-      volumes:
-        {{- with $oauthVolumes }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-        {{- if $githubExchange }}
-        - name: github-token-exchange
-          secret:
-            secretName: {{ .Values.github.tokenExchange.existingSecret }}
-        {{- with .Values.github.tokenExchange.caSecretName }}
-        - name: github-token-exchange-ca
-          secret:
-            secretName: {{ . }}
-        {{- end }}
-        {{- end }}
-        {{- if .Values.credentials.apiURL }}
-        - name: credential-api-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  audience: {{ .Values.credentials.audience | quote }}
-                  expirationSeconds: {{ .Values.credentials.expirationSeconds }}
-                  path: token
-        {{- end }}
-      {{- end }}
+{{- if and .Values.oauth.enabled (not (dig "resourceServer" "trustedIssuers" list .Values.oauth)) }}
+{{- fail "oauth.resourceServer.trustedIssuers is required with oauth.enabled: list the platform's OpenID Provider (openIDProvider: true) with the audiences of the clients that forward ID tokens" }}
+{{- end }}
+{{- /*
+helm-mcp-lib's Deployment: the container's http and mcp ports, mcp-oauth's
+OAUTH_* environment and its files (the trusted issuers' CAs, this server's own
+key), probes, security contexts and resources. The chart adds the server's
+arguments and the files commit mode and credential-api need.
+*/}}
+{{- $args := list
+  "serve"
+  (printf "--listen=:%d" (int .Values.service.port))
+  (printf "--mcp-listen=:%d" (int .Values.service.mcpPort))
+  (printf "--mcp-path=%s" .Values.mcp.path)
+  (printf "--namespace=%s" (include "connector-manager.musterNamespace" .))
+}}
+{{- with .Values.namespaces.public }}
+{{- $args = append $args (printf "--public-namespace=%s" .) }}
+{{- end }}
+{{- with .Values.namespaces.flux }}
+{{- $args = append $args (printf "--flux-namespace=%s" .) }}
+{{- end }}
+{{- /* {} selects every namespace: only null selects none. */}}
+{{- if not (kindIs "invalid" .Values.namespaces.selector) }}
+{{- $args = append $args (printf "--namespace-selector=%s" (toJson .Values.namespaces.selector)) }}
+{{- end }}
+{{- if .Values.oauth.enabled }}
+{{- $args = append $args "--enable-oauth" }}
+{{- end }}
+{{- $mounts := list }}
+{{- $volumes := list }}
+{{- if $githubExchange }}
+{{- with .Values.github.tokenExchange }}
+{{- $args = append $args (printf "--github-token-exchange-endpoint=%s" .tokenEndpoint) }}
+{{- $args = append $args (printf "--github-token-exchange-audience=%s" .audience) }}
+{{- if .clientID }}
+{{- $args = append $args (printf "--github-token-exchange-client-id=%s" .clientID) }}
+{{- else }}
+{{- $args = append $args "--github-token-exchange-client-id-file=/etc/connector-manager/github-token-exchange/client-id" }}
+{{- end }}
+{{- $args = append $args "--github-token-exchange-client-secret-file=/etc/connector-manager/github-token-exchange/client-secret" }}
+{{- $mounts = append $mounts (dict "name" "github-token-exchange" "mountPath" "/etc/connector-manager/github-token-exchange" "readOnly" true) }}
+{{- $volumes = append $volumes (dict "name" "github-token-exchange" "secret" (dict "secretName" .existingSecret)) }}
+{{- with .caSecretName }}
+{{- $args = append $args "--github-token-exchange-ca-file=/etc/connector-manager/github-token-exchange-ca/ca.crt" }}
+{{- $mounts = append $mounts (dict "name" "github-token-exchange-ca" "mountPath" "/etc/connector-manager/github-token-exchange-ca" "readOnly" true) }}
+{{- $volumes = append $volumes (dict "name" "github-token-exchange-ca" "secret" (dict "secretName" .)) }}
+{{- end }}
+{{- end }}
+{{- $args = append $args (printf "--github-api-url=%s" .Values.github.apiURL) }}
+{{- end }}
+{{- with .Values.credentials.apiURL }}
+{{- if not $.Values.oauth.enabled }}
+{{- fail "credentials.apiURL requires oauth.enabled: the person who enters a key is the caller" }}
+{{- end }}
+{{- $args = append $args (printf "--credential-api-url=%s" .) }}
+{{- $args = append $args "--credential-api-token-file=/var/run/secrets/connector-manager/credential-api/token" }}
+{{- $mounts = append $mounts (dict "name" "credential-api-token" "mountPath" "/var/run/secrets/connector-manager/credential-api" "readOnly" true) }}
+{{- $token := dict "audience" $.Values.credentials.audience "expirationSeconds" (int $.Values.credentials.expirationSeconds) "path" "token" }}
+{{- $volumes = append $volumes (dict "name" "credential-api-token" "projected" (dict "sources" (list (dict "serviceAccountToken" $token)))) }}
+{{- end }}
+{{- with .Values.muster.url }}
+{{- $args = append $args (printf "--muster-url=%s" .) }}
+{{- end }}
+{{- $args = append $args (printf "--muster-oauth-callback-path=%s" .Values.muster.oauthCallbackPath) }}
+{{- if .Values.logging.verbose }}
+{{- $args = append $args "--verbose" }}
+{{- end }}
+{{- $ctx := dict "Values" (include "connector-manager.libraryValues" . | fromJson) "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files }}
+{{- $deployment := include "helm-mcp-lib.deployment" (dict "ctx" $ctx "args" $args "volumeMounts" $mounts "volumes" $volumes) | fromYaml }}
+{{- /*
+The server reads Organizations, namespaces and Flux objects as its
+ServiceAccount: the pod mounts its token also when an existing ServiceAccount
+(serviceAccount.create false) turns automounting off.
+*/}}
+{{- $_ := set $deployment.spec.template.spec "automountServiceAccountToken" true }}
+{{- /*
+The resources are the chart's values as the deployer left them: the library
+would put its defaults back in place of a key removed with null.
+*/}}
+{{- $container := index $deployment.spec.template.spec.containers 0 }}
+{{- $_ = unset $container "resources" }}
+{{- with .Values.resources }}
+{{- $_ = set $container "resources" (deepCopy .) }}
+{{- end }}
+{{ toYaml $deployment }}

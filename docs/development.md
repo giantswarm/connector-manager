@@ -8,7 +8,9 @@ libraries (giantswarm/giantswarm#39412): mcp-oauth (`oauthconfig`, the caller's
 `providers.UserInfo`, the requestState key), mcp-toolkit (`httpx`, `health`, `telemetry`, the `k8s`
 user clients and access reviews, `openapi` for the REST API, `urlelicitation` for the credential
 page), gitops-commit (the pull request, and the repository check of commit mode) and, in its chart,
-helm-mcp-lib's `oauth` layout.
+helm-mcp-lib: its `oauth` layout, and the Service, Deployment, MCPServer and NetworkPolicy, to which
+the chart adds what it computes (the server's arguments and files, the registration's namespace,
+labels and `auth`, the peers of each port and the egress).
 
 | Package | Holds |
 |---|---|
@@ -32,9 +34,10 @@ helm-mcp-lib's `oauth` layout.
   connector-manager's own identity. Update the fixtures when muster changes them.
 - `make tools-doc` regenerates [tools.md](tools.md), and `make openapi` regenerates
   `api/openapi.yaml`; a test fails while either is out of date.
-- `make helm-test` runs the chart's unit tests (`helm/connector-manager/tests`). The chart takes
-  mcp-oauth's `OAUTH_*` environment from helm-mcp-lib; `helm dependency build
-  helm/connector-manager` fetches it for a local `helm template`.
+- `internal/chart` renders the chart with `helm template` and checks the objects (skipped without
+  `helm` on the PATH); it fetches helm-mcp-lib at the version of `Chart.lock` first.
+- `make helm-test` runs the chart's unit tests (`helm/connector-manager/tests`). `helm dependency
+  build helm/connector-manager` fetches helm-mcp-lib for a local `helm template`.
 
 ## Running locally
 

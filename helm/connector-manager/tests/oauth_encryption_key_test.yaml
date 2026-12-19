@@ -14,13 +14,21 @@ set:
   oauth:
     resourceServer:
       authorizationServers: [https://dex.example.test]
+      trustedIssuers:
+        - issuer: https://dex.example.test
+          jwksURI: https://dex.example.test/keys
+          openIDProvider: true
+          acceptedTypHeaders: ["", JWT]
+          audiences: [agent-platform]
 kubernetesProvider:
   scheme:
-    "v1/Namespace":
+    # helm-mcp-lib tells a live render from an offline one by a lookup of the
+    # release namespace's ServiceAccounts.
+    "v1/ServiceAccount":
       gvr:
         version: v1
-        resource: namespaces
-      namespaced: false
+        resource: serviceaccounts
+      namespaced: true
     "v1/Secret":
       gvr:
         version: v1
@@ -31,9 +39,10 @@ tests:
     kubernetesProvider:
       objects:
         - apiVersion: v1
-          kind: Namespace
+          kind: ServiceAccount
           metadata:
-            name: kube-system
+            name: default
+            namespace: agent-platform
     template: templates/oauth-encryption-key.yaml
     asserts:
       - hasDocuments:
@@ -56,9 +65,10 @@ tests:
     kubernetesProvider:
       objects:
         - apiVersion: v1
-          kind: Namespace
+          kind: ServiceAccount
           metadata:
-            name: kube-system
+            name: default
+            namespace: agent-platform
         - apiVersion: v1
           kind: Secret
           metadata:
@@ -96,9 +106,10 @@ tests:
     kubernetesProvider:
       objects:
         - apiVersion: v1
-          kind: Namespace
+          kind: ServiceAccount
           metadata:
-            name: kube-system
+            name: default
+            namespace: agent-platform
     asserts:
       - template: templates/oauth-encryption-key.yaml
         hasDocuments:
@@ -113,9 +124,10 @@ tests:
     kubernetesProvider:
       objects:
         - apiVersion: v1
-          kind: Namespace
+          kind: ServiceAccount
           metadata:
-            name: kube-system
+            name: default
+            namespace: agent-platform
     template: templates/oauth-encryption-key.yaml
     asserts:
       - hasDocuments:

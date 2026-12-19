@@ -13,6 +13,46 @@
 
 {{ template "chart.valuesSection" . }}
 
+## Trusted issuer
+
+With `oauth.enabled`, connector-manager accepts only the ID tokens of the
+issuers `oauth.resourceServer.trustedIssuers` lists, and the render fails
+without one. helm-mcp-lib no longer derives a trusted issuer from the OpenID
+Provider (`global.identity`): the deployer lists the platform's OpenID
+Provider with `openIDProvider: true` and the clients that forward ID tokens
+as `audiences`, the portal's client and every audience muster requests for
+the Kubernetes API (`muster.mcpServer.auth.requiredAudiences`, else
+`global.identity.kubernetes.audiences`):
+
+```yaml
+oauth:
+  resourceServer:
+    authorizationServers: [https://dex.example.com]
+    trustedIssuers:
+      - issuer: https://dex.example.com
+        jwksURI: https://dex.example.com/keys
+        openIDProvider: true
+        audiences: [agent-platform, dex-k8s-authenticator]
+        # Required with openIDProvider: the typ of the provider's ID tokens
+        # (Dex: JWT, or none). mcp-oauth refuses to start without it.
+        acceptedTypHeaders: ["", JWT]
+        # Where the provider's JWKS resolves to a private address, and its CA:
+        allowPrivateIPJWKSHosts: [dex.example.com]
+        certificateAuthority:
+          secretKeyRef:
+            name: dex-ca
+            key: ca.crt
+```
+
+## Renamed values
+
+The Deployment is helm-mcp-lib's, which reads the image from its own keys:
+
+| Before | Now |
+|--------|-----|
+| `registry.domain` | `image.registry` |
+| `image.name` | `image.repository` |
+
 ## CI values
 
 `ci/ci-values.yaml` holds the values the CI render (`helm template` in app-build-suite) needs beyond the defaults, such as a `required` value without a default.
