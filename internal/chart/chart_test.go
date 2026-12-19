@@ -824,6 +824,30 @@ func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
 			wantGateway: true,
 		},
 		{
+			name: "credential-api without HTTPS",
+			values: func() map[string]any {
+				v := withMusterPeer(agentPlatformValues())
+				v["networkPolicy"].(map[string]any)["allowEgressHTTPS"] = false
+				return v
+			}(),
+			wantMuster:        true,
+			wantMusterNS:      map[string]string{"kubernetes.io/metadata.name": "muster"},
+			wantGateway:       true,
+			wantCredentialAPI: true,
+		},
+		{
+			name: "HTTPS without credential-api",
+			values: func() map[string]any {
+				v := withMusterPeer(agentPlatformValues())
+				delete(v, "credentials")
+				return v
+			}(),
+			wantMuster:   true,
+			wantMusterNS: map[string]string{"kubernetes.io/metadata.name": "muster"},
+			wantGateway:  true,
+			wantHTTPS:    true,
+		},
+		{
 			name: "networkPolicy.ingress null, muster in its own namespace",
 			values: func() map[string]any {
 				v := withMusterPeer(agentPlatformValues())
@@ -918,6 +942,60 @@ func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
 				t.Errorf("egress to HTTPS = %v, want %v: %+v", got, tc.wantHTTPS, np.Spec.Egress)
 			}
 		})
+	}
+}
+
+// The peers' rules follow the listeners' configured ports: muster on
+// service.mcpPort alone, the gateway on service.port alone.
+func TestNetworkPolicyFollowsListenerPorts(t *testing.T) {
+	v := agentPlatformValues()
+	v["service"] = map[string]any{"port": 9090, "mcpPort": 9091}
+	objects := mustRender(t, "connector-manager", nil, v)
+	var np networkingv1.NetworkPolicy
+	objects.one(t, "NetworkPolicy", &np)
+	var d appsv1.Deployment
+	objects.one(t, "Deployment", &d)
+
+	// Resolve named ports against the rendered container.
+	named := map[string]int32{}
+	for _, p := range d.Spec.Template.Spec.Containers[0].Ports {
+		named[p.Name] = p.ContainerPort
+	}
+	if named["http"] != 9090 || named["mcp"] != 9091 {
+		t.Fatalf("container ports = %v, want http 9090 and mcp 9091", named)
+	}
+	number := func(p networkingv1.NetworkPolicyPort) int32 {
+		if p.Port != nil && p.Port.Type == intstr.String {
+			return named[p.Port.StrVal]
+		}
+		return portNumber(p)
+	}
+	admits := func(peer func(networkingv1.NetworkPolicyPeer) bool) []int32 {
+		var ports []int32
+		for _, r := range np.Spec.Ingress {
+			if !slices.ContainsFunc(r.From, peer) {
+				continue
+			}
+			for _, p := range r.Ports {
+				if p.EndPort != nil {
+					t.Errorf("rule %+v admits a port range", r)
+				}
+				ports = append(ports, number(p))
+			}
+		}
+		return ports
+	}
+	muster := admits(func(p networkingv1.NetworkPolicyPeer) bool {
+		return p.PodSelector != nil && p.PodSelector.MatchLabels["app.kubernetes.io/name"] == "muster"
+	})
+	gateway := admits(func(p networkingv1.NetworkPolicyPeer) bool {
+		return p.NamespaceSelector != nil && p.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] == "envoy-gateway-system"
+	})
+	if !slices.Equal(muster, []int32{9091}) {
+		t.Errorf("muster admitted on %v, want [9091]", muster)
+	}
+	if !slices.Equal(gateway, []int32{9090}) {
+		t.Errorf("gateway admitted on %v, want [9090]", gateway)
 	}
 }
 
