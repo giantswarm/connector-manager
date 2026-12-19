@@ -117,6 +117,12 @@ components:
     Connector:
       additionalProperties: false
       properties:
+        credentialReferences:
+          items:
+            $ref: "#/components/schemas/CredentialReference"
+          type:
+            - array
+            - "null"
         etag:
           type: string
         managedInGit:
@@ -211,6 +217,23 @@ components:
       required:
         - name
         - spec
+      type: object
+    CredentialReference:
+      additionalProperties: false
+      properties:
+        key:
+          type: string
+        rotatable:
+          type: boolean
+        secret:
+          type: string
+        status:
+          type: string
+      required:
+        - secret
+        - key
+        - status
+        - rotatable
       type: object
     CredentialResult:
       additionalProperties: false

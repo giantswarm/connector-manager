@@ -8,6 +8,7 @@ Generated from the registered tools (`make tools-doc`); through muster every too
 | `delete_connector` | write, destructive |
 | `get_connector` | read-only |
 | `list_connectors` | read-only |
+| `replace_connector_credential` | write, destructive |
 | `restart_connector` | write |
 | `set_connector_approval` | write, destructive |
 | `suspend_connector` | write, destructive |
@@ -197,6 +198,53 @@ Header values are hidden. managedInGit names the Flux Kustomization of a connect
     }
   },
   "required": [],
+  "type": "object"
+}
+```
+
+## `replace_connector_credential`
+
+```text
+Replace an existing shared connector credential.
+
+Name the Secret in name. Enter the replacement through credential-api. In commit mode the pull request changes the encrypted Secret only.
+```
+
+```json
+{
+  "properties": {
+    "dryRun": {
+      "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
+      "type": "boolean"
+    },
+    "mode": {
+      "description": "apply (default): write live as you. commit: check as you, then open a pull request as you where Flux applies it from",
+      "enum": [
+        "apply",
+        "commit"
+      ],
+      "type": "string"
+    },
+    "name": {
+      "description": "Existing connector credential Secret name",
+      "type": "string"
+    },
+    "organization": {
+      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "type": "string"
+    },
+    "public": {
+      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "type": "boolean"
+    },
+    "requestId": {
+      "description": "Any new value starts a new key entry after one was cancelled; the call repeated after a save keeps the same arguments",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name"
+  ],
   "type": "object"
 }
 ```
