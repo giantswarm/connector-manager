@@ -82,8 +82,9 @@ The values helm-mcp-lib renders from, as JSON: a copy of .Values in which
   agentgateway's pods of the release namespace);
 - the metrics listener is off while service.port or service.mcpPort takes its
   port;
-- GOMEMLIMIT is not derived from a memory limit the library cannot read (an
-  exponent such as 256e6), which Kubernetes still receives as written.
+- GOMEMLIMIT is not derived without a memory limit, or from one the library
+  cannot read (an exponent such as 256e6), which Kubernetes still receives as
+  written.
 It carries the OAuth encryption key resolved on the root context, so the pods'
 checksum and the generated Secret agree. Call with the root context:
 
@@ -100,7 +101,8 @@ checksum and the generated Secret agree. Call with the root context:
 {{- $_ = set $values "observability" (mergeOverwrite (deepCopy (.Values.observability | default dict)) (dict "metrics" (dict "enabled" false))) -}}
 {{- end -}}
 {{- $memory := dig "limits" "memory" "" (.Values.resources | default dict) -}}
-{{- if and (kindIs "string" $memory) $memory (not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $memory)) -}}
+{{- /* No memory limit (removed with null): the library would derive GOMEMLIMIT from its own default. */ -}}
+{{- if or (not $memory) (and (kindIs "string" $memory) (not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $memory))) -}}
 {{- $_ = set $values "goSettings" (mergeOverwrite (deepCopy (.Values.goSettings | default dict)) (dict "goMemLimitFactor" -1)) -}}
 {{- end -}}
 {{- toJson $values -}}
@@ -119,7 +121,8 @@ another one (namespaces.default), the peer is held to it.
 {{- $peers := list -}}
 {{- range . -}}
 {{- $peer := deepCopy . -}}
-{{- if and $peer.podSelector (not $peer.namespaceSelector) (ne $musterNamespace $.Release.Namespace) -}}
+{{- /* An empty podSelector ({}: every pod) is present too. */ -}}
+{{- if and (hasKey $peer "podSelector") (not (hasKey $peer "namespaceSelector")) (not (hasKey $peer "ipBlock")) (ne $musterNamespace $.Release.Namespace) -}}
 {{- $_ := set $peer "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $musterNamespace)) -}}
 {{- end -}}
 {{- $peers = append $peers $peer -}}

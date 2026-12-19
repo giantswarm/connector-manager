@@ -15,6 +15,7 @@ set:
         - issuer: https://dex.example.test
           jwksURI: https://dex.example.test/keys
           openIDProvider: true
+          acceptedTypHeaders: ["", JWT]
           audiences: [agent-platform]
 tests:
   - it: renders no CiliumNetworkPolicy, also when the platform's values turn helm-mcp-lib's on, so muster keeps the MCP port

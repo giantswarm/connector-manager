@@ -1,3 +1,4 @@
+{{- if .Values.networkPolicy.enabled }}
 {{- /*
 helm-mcp-lib's NetworkPolicy, with DNS egress and networkPolicy.ingress. The
 MCP endpoint has a port of its own, open to muster alone: an agent reaches the
@@ -15,3 +16,4 @@ subject to NetworkPolicy in the common implementations.
 {{- $egress = append $egress (dict "to" (list (dict "ipBlock" (dict "cidr" "0.0.0.0/0"))) "ports" (list (dict "protocol" "TCP" "port" 443) (dict "protocol" "TCP" "port" 6443))) }}
 {{- end }}
 {{ include "helm-mcp-lib.networkPolicy" (dict "ctx" $ctx "ingress" $ingress "egress" $egress) }}
+{{- end }}

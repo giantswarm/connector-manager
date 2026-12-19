@@ -17,6 +17,7 @@ set:
         - issuer: https://dex.example.test
           jwksURI: https://dex.example.test/keys
           openIDProvider: true
+          acceptedTypHeaders: ["", JWT]
           audiences: [agent-platform]
 tests:
   - it: sends new Public connectors to muster's namespace without namespaces.public

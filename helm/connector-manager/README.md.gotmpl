@@ -33,8 +33,10 @@ oauth:
         jwksURI: https://dex.example.com/keys
         openIDProvider: true
         audiences: [agent-platform, dex-k8s-authenticator]
-        # The fields the derived entry set, where the provider needs them:
+        # Required with openIDProvider: the typ of the provider's ID tokens
+        # (Dex: JWT, or none). mcp-oauth refuses to start without it.
         acceptedTypHeaders: ["", JWT]
+        # Where the provider's JWKS resolves to a private address, and its CA:
         allowPrivateIPJWKSHosts: [dex.example.com]
         certificateAuthority:
           secretKeyRef:

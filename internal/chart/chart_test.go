@@ -6,6 +6,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,9 +21,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/giantswarm/mcp-oauth/oauthconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 )
@@ -30,6 +35,9 @@ const (
 	ciValues  = chartDir + "/ci/ci-values.yaml"
 	namespace = "agent-platform"
 	issuer    = "https://dex.example.test"
+	// trustedIssuer is the agent-platform values' trusted issuer, apart from
+	// global.identity.issuerUrl.
+	trustedIssuer = "https://oidc.example.test"
 )
 
 // object is one rendered manifest: its kind and name, and its raw YAML.
@@ -213,14 +221,17 @@ func agentPlatformValues() map[string]any {
 				},
 			},
 		},
+		// The trusted issuer differs from global.identity.issuerUrl, so only
+		// the listed one can reach the pod.
 		"oauth": map[string]any{
 			"resourceServer": map[string]any{
-				"authorizationServers": []any{issuer},
+				"authorizationServers": []any{trustedIssuer},
 				"trustedIssuers": []any{map[string]any{
-					"issuer":         issuer,
-					"jwksURI":        issuer + "/keys",
-					"openIDProvider": true,
-					"audiences":      []any{"agent-platform", "dex-k8s-authenticator"},
+					"issuer":             trustedIssuer,
+					"jwksURI":            trustedIssuer + "/keys",
+					"openIDProvider":     true,
+					"acceptedTypHeaders": []any{"", "JWT"},
+					"audiences":          []any{"agent-platform", "kubernetes"},
 				}},
 			},
 		},
@@ -234,6 +245,10 @@ func agentPlatformValues() map[string]any {
 		},
 		"muster": map[string]any{
 			"url": "https://muster.example.test",
+			// Distinct from global.identity.kubernetes.audiences.
+			"mcpServer": map[string]any{
+				"auth": map[string]any{"requiredAudiences": []any{"kubernetes"}},
+			},
 		},
 		"github": map[string]any{
 			"tokenExchange": map[string]any{ // #nosec G101 -- Secret names and a test URL, no credentials
@@ -277,7 +292,7 @@ func TestChartDependsOnLibraryWithMCPListener(t *testing.T) {
 		}
 	}
 	// 0.12.2 is the first release with the MCP listener and the dict form
-	// (giantswarm/helm-mcp-lib#60).
+	// (giantswarm/helm-mcp-lib#60); the chart is on a later one.
 	if !atLeast(version, [3]int{0, 12, 2}) {
 		t.Errorf("helm-mcp-lib dependency is %q, want 0.12.2 or later", version)
 	}
@@ -507,8 +522,23 @@ func TestServiceAndContainerServeRESTAndMCP(t *testing.T) {
 		"--muster-url=https://muster.example.test",
 		"--muster-oauth-callback-path=/oauth/proxy/callback",
 	}
-	if args := append(slices.Clone(c.Command), c.Args...); !slices.Equal(args, wantArgs) {
-		t.Errorf("container arguments = %q, want %q", args, wantArgs)
+	// The image's entrypoint (/connector-manager) runs the arguments.
+	if len(c.Command) != 0 {
+		t.Errorf("container command = %q, want the image's entrypoint", c.Command)
+	}
+	if !slices.Equal(c.Args, wantArgs) {
+		t.Errorf("container arguments = %q, want %q", c.Args, wantArgs)
+	}
+
+	// The Service sends to these pods.
+	pod := d.Spec.Template.Labels
+	if len(svc.Spec.Selector) == 0 {
+		t.Error("service has no selector")
+	}
+	for k, v := range svc.Spec.Selector {
+		if pod[k] != v {
+			t.Errorf("service selector %s=%s does not select the pods (labels %v)", k, v, pod)
+		}
 	}
 }
 
@@ -537,8 +567,11 @@ func TestDeploymentArgumentsForAgentPlatform(t *testing.T) {
 		"--muster-url=https://muster.example.test",
 		"--muster-oauth-callback-path=/oauth/proxy/callback",
 	}
-	if args := append(slices.Clone(c.Command), c.Args...); !slices.Equal(args, wantArgs) {
-		t.Errorf("container arguments = %q, want %q", args, wantArgs)
+	if len(c.Command) != 0 {
+		t.Errorf("container command = %q, want the image's entrypoint", c.Command)
+	}
+	if !slices.Equal(c.Args, wantArgs) {
+		t.Errorf("container arguments = %q, want %q", c.Args, wantArgs)
 	}
 
 	mounts := map[string]string{}
@@ -636,11 +669,13 @@ func TestMCPServerKeepsRegistration(t *testing.T) {
 			name:          "agent-platform values",
 			values:        []map[string]any{agentPlatformValues()},
 			wantNamespace: "muster",
+			// muster.mcpServer.auth.requiredAudiences over the global
+			// fallback.
 			wantAuth: map[string]any{
 				"type":              "oauth",
 				"forwardToken":      true,
 				"providerApps":      []any{"github-app"},
-				"requiredAudiences": []any{"dex-k8s-authenticator"},
+				"requiredAudiences": []any{"kubernetes"},
 			},
 		},
 	} {
@@ -694,7 +729,11 @@ func ingressOn(np networkingv1.NetworkPolicy, port int32) []networkingv1.Network
 			continue
 		}
 		for _, p := range r.Ports {
-			if n := portNumber(p); n == 0 || n == port {
+			n, end := portNumber(p), portNumber(p)
+			if p.EndPort != nil {
+				end = *p.EndPort
+			}
+			if n == 0 || (n <= port && port <= end) {
 				rules = append(rules, r)
 				break
 			}
@@ -836,23 +875,27 @@ func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
 				}
 			}
 
+			// Each rule admits its peer on exactly its own TCP port.
+			exactly := func(r networkingv1.NetworkPolicyIngressRule, port int32) bool {
+				return len(r.Ports) == 1 && r.Ports[0].EndPort == nil && portNumber(r.Ports[0]) == port &&
+					r.Ports[0].Protocol != nil && *r.Ports[0].Protocol == corev1.ProtocolTCP
+			}
+			selector := func(l map[string]string) *metav1.LabelSelector {
+				if l == nil {
+					return nil
+				}
+				return &metav1.LabelSelector{MatchLabels: l}
+			}
+
 			mcp := ingressOn(np, 8081)
 			if !tc.wantMuster {
 				if len(mcp) != 0 {
 					t.Errorf("ingress rules on the MCP port = %+v, want none", mcp)
 				}
 			} else {
-				if len(mcp) != 1 || len(mcp[0].From) != 1 {
-					t.Fatalf("ingress rules on the MCP port = %+v, want one with muster's peer", mcp)
-				}
-				pods, namespaces := selectorLabels(&mcp[0].From[0])
-				if !reflect.DeepEqual(pods, muster) || !reflect.DeepEqual(namespaces, tc.wantMusterNS) {
-					t.Errorf("MCP port peer = pods %v in namespaces %v, want pods %v in namespaces %v", pods, namespaces, muster, tc.wantMusterNS)
-				}
-				for _, p := range mcp[0].Ports {
-					if portNumber(p) != 8081 {
-						t.Errorf("the muster rule also admits port %v", p.Port)
-					}
+				want := []networkingv1.NetworkPolicyPeer{{PodSelector: selector(muster), NamespaceSelector: selector(tc.wantMusterNS)}}
+				if len(mcp) != 1 || !reflect.DeepEqual(mcp[0].From, want) || !exactly(mcp[0], 8081) {
+					t.Errorf("ingress rules on the MCP port = %+v, want one admitting %+v on 8081/TCP alone", mcp, want)
 				}
 			}
 
@@ -862,16 +905,9 @@ func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
 					t.Errorf("ingress rules on the REST port = %+v, want none", rest)
 				}
 			} else {
-				if len(rest) != 1 || len(rest[0].From) != 1 {
-					t.Fatalf("ingress rules on the REST port = %+v, want one with the gateway's peer", rest)
-				}
-				if _, namespaces := selectorLabels(&rest[0].From[0]); !reflect.DeepEqual(namespaces, gatewayNamespace) {
-					t.Errorf("REST port peer namespaces = %v, want %v", namespaces, gatewayNamespace)
-				}
-				for _, p := range rest[0].Ports {
-					if portNumber(p) != 8080 {
-						t.Errorf("the gateway rule also admits port %v", p.Port)
-					}
+				want := []networkingv1.NetworkPolicyPeer{{NamespaceSelector: selector(gatewayNamespace)}}
+				if len(rest) != 1 || !reflect.DeepEqual(rest[0].From, want) || !exactly(rest[0], 8080) {
+					t.Errorf("ingress rules on the REST port = %+v, want one admitting %+v on 8080/TCP alone", rest, want)
 				}
 			}
 
@@ -882,6 +918,56 @@ func TestNetworkPolicyAdmitsPeersOnTheirPortsAndKeepsEgress(t *testing.T) {
 				t.Errorf("egress to HTTPS = %v, want %v: %+v", got, tc.wantHTTPS, np.Spec.Egress)
 			}
 		})
+	}
+}
+
+// A muster peer of every pod (podSelector {}) is held to muster's namespace
+// too, not the release namespace.
+func TestNetworkPolicyHoldsEmptyPodSelectorToMusterNamespace(t *testing.T) {
+	v := agentPlatformValues()
+	v["networkPolicy"].(map[string]any)["musterPeers"] = []any{map[string]any{"podSelector": map[string]any{}}}
+	var np networkingv1.NetworkPolicy
+	mustRender(t, "connector-manager", nil, v).one(t, "NetworkPolicy", &np)
+	mcp := ingressOn(np, 8081)
+	want := []networkingv1.NetworkPolicyPeer{{
+		PodSelector:       &metav1.LabelSelector{},
+		NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "muster"}},
+	}}
+	if len(mcp) != 1 || !reflect.DeepEqual(mcp[0].From, want) {
+		t.Errorf("ingress rules on the MCP port = %+v, want one admitting %+v", mcp, want)
+	}
+}
+
+// With the NetworkPolicy off, its values play no part in the render.
+func TestNetworkPolicyDisabled(t *testing.T) {
+	v := agentPlatformValues()
+	v["networkPolicy"] = map[string]any{"enabled": false, "credentialAPI": nil}
+	objects := mustRender(t, "connector-manager", nil, v)
+	if n := objects.count("NetworkPolicy"); n != 0 {
+		t.Errorf("rendered %d NetworkPolicy with networkPolicy.enabled false, want none", n)
+	}
+	if n := objects.count("Deployment"); n != 1 {
+		t.Errorf("rendered %d Deployment, want 1", n)
+	}
+}
+
+// A memory limit removed with null stays removed, with no GOMEMLIMIT.
+func TestMemoryLimitRemoved(t *testing.T) {
+	var d appsv1.Deployment
+	mustRender(t, "connector-manager", []string{ciValues}, map[string]any{
+		"resources": map[string]any{"limits": map[string]any{"memory": nil}},
+	}).one(t, "Deployment", &d)
+	c := d.Spec.Template.Spec.Containers[0]
+	if _, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+		t.Errorf("limits = %v, want no memory limit", c.Resources.Limits)
+	}
+	if got := c.Resources.Limits.Cpu().String(); got != "500m" {
+		t.Errorf("cpu limit = %s, want 500m", got)
+	}
+	for _, e := range c.Env {
+		if e.Name == "GOMEMLIMIT" {
+			t.Errorf("GOMEMLIMIT = %s, want none without a memory limit", e.Value)
+		}
 	}
 }
 
@@ -933,8 +1019,19 @@ func TestTrustedIssuerIsRequired(t *testing.T) {
 		if err := json.Unmarshal([]byte(trusted), &issuers); err != nil {
 			t.Fatalf("OAUTH_TRUSTED_ISSUERS = %q: %v", trusted, err)
 		}
-		if len(issuers) != 1 || issuers[0]["issuer"] != issuer || issuers[0]["openIDProvider"] != true {
-			t.Errorf("OAUTH_TRUSTED_ISSUERS = %s, want the OpenID Provider %s", trusted, issuer)
+		// Exactly the listed entry: nothing from global.identity.issuerUrl.
+		want := []map[string]any{{
+			"issuer":             trustedIssuer,
+			"jwksURI":            trustedIssuer + "/keys",
+			"openIDProvider":     true,
+			"acceptedTypHeaders": []any{"", "JWT"},
+			"audiences":          []any{"agent-platform", "kubernetes"},
+		}}
+		if !reflect.DeepEqual(issuers, want) {
+			t.Errorf("OAUTH_TRUSTED_ISSUERS = %s, want only the listed OpenID Provider %s", trusted, trustedIssuer)
+		}
+		if strings.Contains(trusted, issuer) {
+			t.Errorf("OAUTH_TRUSTED_ISSUERS = %s names global.identity.issuerUrl %s", trusted, issuer)
 		}
 	})
 
@@ -964,6 +1061,70 @@ func TestTrustedIssuerIsRequired(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The OAuth configuration the pod receives is one mcp-oauth starts with, as
+// the server does (oauthconfig.Setup), and one with an OpenID Provider entry
+// that lacks the types of its ID tokens is not.
+func TestOAuthConfigurationStartsMCPOAuth(t *testing.T) {
+	withoutTypes := agentPlatformValues()
+	entry := withoutTypes["oauth"].(map[string]any)["resourceServer"].(map[string]any)["trustedIssuers"].([]any)[0].(map[string]any)
+	delete(entry, "acceptedTypHeaders")
+
+	for _, tc := range []struct {
+		name    string
+		files   []string
+		values  []map[string]any
+		wantErr bool
+	}{
+		{name: "ci values", files: []string{ciValues}},
+		{name: "agent-platform values", values: []map[string]any{agentPlatformValues()}},
+		{name: "OpenID Provider without acceptedTypHeaders", values: []map[string]any{withoutTypes}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var d appsv1.Deployment
+			mustRender(t, "connector-manager", tc.files, tc.values...).one(t, "Deployment", &d)
+			env := map[string]string{}
+			for _, e := range d.Spec.Template.Spec.Containers[0].Env {
+				if strings.HasPrefix(e.Name, "OAUTH_") {
+					env[e.Name] = e.Value
+				}
+			}
+			// The mounted key, in place of the Secret's file.
+			key := filepath.Join(t.TempDir(), "encryption-key")
+			if err := os.WriteFile(key, []byte(hex.EncodeToString(randomBytes(t, 32))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env["OAUTH_ENCRYPTION_KEY_FILE"] = key
+
+			settings, err := oauthconfig.SettingsFromLookup("OAUTH_", func(name string) (string, bool) {
+				v, ok := env[name]
+				return v, ok
+			})
+			if err == nil {
+				var cleanup func(context.Context) error
+				_, cleanup, err = oauthconfig.Setup(settings)
+				if cleanup != nil {
+					t.Cleanup(func() { _ = cleanup(context.Background()) })
+				}
+			}
+			if tc.wantErr && (err == nil || !strings.Contains(strings.ToLower(err.Error()), "typ")) {
+				t.Fatalf("mcp-oauth answered %v, want it to refuse the entry's token types", err)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("mcp-oauth refused the rendered configuration: %v", err)
+			}
+		})
+	}
+}
+
+func randomBytes(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // The pod mounts the ServiceAccount's token, which the server's own

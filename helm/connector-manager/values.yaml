@@ -74,7 +74,7 @@ namespaces:
 # manifests are rendered offline. The schema is the library's `oauth` schema
 # at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two
 # equal.
-oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.12.2/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
+oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.14.1/helm/helm-mcp-lib/schemas/oauth.schema.json; skipProperties: true
   enabled: true
   authorizationServer:
     # connector-manager runs no authorization server of its own. The public
@@ -88,8 +88,10 @@ oauth:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-li
     authorizationServers: []
     # The issuers whose ID tokens this server accepts. Required with
     # oauth.enabled: the platform's OpenID Provider (`issuer`, `jwksURI`,
-    # `openIDProvider: true`, its `certificateAuthority` where it has a
-    # private CA) with the audiences of the clients that forward ID tokens:
+    # `openIDProvider: true`, `acceptedTypHeaders` with the typ of its ID
+    # tokens, which mcp-oauth requires (Dex: `["", JWT]`), its
+    # `certificateAuthority` where it has a private CA) with the audiences of
+    # the clients that forward ID tokens:
     # the portal's client and every audience muster requests for the
     # Kubernetes API (`muster.mcpServer.auth.requiredAudiences`).
     trustedIssuers: []
@@ -275,10 +277,14 @@ securityContext:
   seccompProfile:
     type: RuntimeDefault
 
+# -- The server container's resources, as written: null removes a key. The
+# memory limit also sets GOMEMLIMIT (85% of it).
 resources:
   requests:
     cpu: 20m
     memory: 64Mi
+    ephemeral-storage: 64Mi
   limits:
     cpu: 500m
     memory: 256Mi
+    ephemeral-storage: 256Mi

@@ -12,7 +12,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.12.2 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.1 |
 
 ## Values
 
@@ -76,10 +76,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | securityContext.runAsGroup | int | `1000` |  |
 | securityContext.capabilities.drop[0] | string | `"ALL"` |  |
 | securityContext.seccompProfile.type | string | `"RuntimeDefault"` |  |
-| resources.requests.cpu | string | `"20m"` |  |
-| resources.requests.memory | string | `"64Mi"` |  |
-| resources.limits.cpu | string | `"500m"` |  |
-| resources.limits.memory | string | `"256Mi"` |  |
+| resources | object | `{"limits":{"cpu":"500m","ephemeral-storage":"256Mi","memory":"256Mi"},"requests":{"cpu":"20m","ephemeral-storage":"64Mi","memory":"64Mi"}}` | The server container's resources, as written: null removes a key. The memory limit also sets GOMEMLIMIT (85% of it). |
 
 ## Trusted issuer
 
@@ -101,8 +98,10 @@ oauth:
         jwksURI: https://dex.example.com/keys
         openIDProvider: true
         audiences: [agent-platform, dex-k8s-authenticator]
-        # The fields the derived entry set, where the provider needs them:
+        # Required with openIDProvider: the typ of the provider's ID tokens
+        # (Dex: JWT, or none). mcp-oauth refuses to start without it.
         acceptedTypHeaders: ["", JWT]
+        # Where the provider's JWKS resolves to a private address, and its CA:
         allowPrivateIPJWKSHosts: [dex.example.com]
         certificateAuthority:
           secretKeyRef:

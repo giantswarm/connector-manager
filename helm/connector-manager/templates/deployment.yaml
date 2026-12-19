@@ -79,4 +79,13 @@ ServiceAccount: the pod mounts its token also when an existing ServiceAccount
 (serviceAccount.create false) turns automounting off.
 */}}
 {{- $_ := set $deployment.spec.template.spec "automountServiceAccountToken" true }}
+{{- /*
+The resources are the chart's values as the deployer left them: the library
+would put its defaults back in place of a key removed with null.
+*/}}
+{{- $container := index $deployment.spec.template.spec.containers 0 }}
+{{- $_ = unset $container "resources" }}
+{{- with .Values.resources }}
+{{- $_ = set $container "resources" (deepCopy .) }}
+{{- end }}
 {{ toYaml $deployment }}

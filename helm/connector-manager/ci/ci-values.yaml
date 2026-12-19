@@ -18,6 +18,9 @@ oauth:
       - issuer: https://dex.example.test
         jwksURI: https://dex.example.test/keys
         openIDProvider: true
+        # Dex's ID tokens carry typ JWT, or none: mcp-oauth refuses an OpenID
+        # Provider entry without the types of its ID tokens.
+        acceptedTypHeaders: ["", JWT]
         audiences: [agent-platform, dex-k8s-authenticator]
 credentials:
   apiURL: http://credential-api.agent-platform.svc:8080
