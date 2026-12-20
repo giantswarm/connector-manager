@@ -65,24 +65,6 @@ The platform identity contract (global.identity), an empty dict when absent.
 {{- end -}}
 
 {{/*
-Removes a trailing slash from the OpenID Provider's issuer, in place, where
-it is set (global.identity.issuerUrl, oauth.authorizationServer.openIDProvider.issuer),
-as the chart always has: the trusted issuer helm-mcp-lib derives from it is
-compared with a token's iss as written. Runs before the library's oauth
-templates read them. Emits nothing.
-*/}}
-{{- define "connector-manager.trimIssuers" -}}
-{{- $identity := dig "identity" nil (.Values.global | default dict) -}}
-{{- if and (kindIs "map" $identity) $identity.issuerUrl -}}
-{{- $_ := set $identity "issuerUrl" (trimSuffix "/" (toString $identity.issuerUrl)) -}}
-{{- end -}}
-{{- $openIDProvider := dig "authorizationServer" "openIDProvider" nil (.Values.oauth | default dict) -}}
-{{- if and (kindIs "map" $openIDProvider) $openIDProvider.issuer -}}
-{{- $_ := set $openIDProvider "issuer" (trimSuffix "/" (toString $openIDProvider.issuer)) -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
 The audiences, as JSON, muster requests at login for the Kubernetes API
 (muster.mcpServer.auth.requiredAudiences, else
 global.identity.kubernetes.audiences): the ID token muster forwards carries
@@ -94,27 +76,63 @@ them.
 {{- end -}}
 
 {{/*
-Refuses an OAuth configuration helm-mcp-lib renders but connector-manager
-cannot serve: while the trusted issuer is derived (no
-oauth.resourceServer.trustedIssuers), a required audience it does not
-accept, since muster's forwarded ID tokens carry the required audiences. The
-derived issuer accepts the OpenID Provider's client ID
-(oauth.authorizationServer.openIDProvider.client.id, else
-global.identity.clientId) and global.identity.kubernetes.audiences.
+The values helm-mcp-lib renders from, as JSON: a copy of .Values in which
+- networkPolicy.ingress is always a list the chart chose, so a null or empty
+  value never brings back the library's default rules (muster's and the
+  agentgateway's pods of the release namespace);
+- the metrics listener is off while service.port or service.mcpPort takes its
+  port;
+- GOMEMLIMIT is not derived without a memory limit, or from one the library
+  cannot read (an exponent such as 256e6), which Kubernetes still receives as
+  written.
+It carries the OAuth encryption key resolved on the root context, so the pods'
+checksum and the generated Secret agree. Call with the root context:
+
+  {{- $ctx := dict "Values" (include "connector-manager.libraryValues" . | fromJson) "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "Files" .Files }}
 */}}
-{{- define "connector-manager.oauthCheck" -}}
-{{- if .Values.oauth.enabled -}}
-{{- $oauth := include "helm-mcp-lib.oauth.values" . | fromJson -}}
-{{- if not $oauth.resourceServer.trustedIssuers -}}
-{{- $g := include "connector-manager.globalIdentity" . | fromJson -}}
-{{- $accepted := concat (list ($oauth.authorizationServer.openIDProvider.client.id | default (dig "clientId" "" $g))) (dig "kubernetes" "audiences" list $g) -}}
-{{- range include "connector-manager.requiredAudiences" . | fromJsonArray -}}
-{{- if not (has . $accepted) -}}
-{{- fail (printf "muster.mcpServer.auth.requiredAudiences names %s, which the trusted issuer derived from oauth.authorizationServer.openIDProvider does not accept (it accepts %s): list the OpenID Provider in oauth.resourceServer.trustedIssuers with every audience" . (toJson $accepted)) -}}
+{{- define "connector-manager.libraryValues" -}}
+{{- $_ := include "helm-mcp-lib.oauth.encryptionKey" . -}}
+{{- $values := deepCopy .Values -}}
+{{- $networkPolicy := $values.networkPolicy | default dict -}}
+{{- $_ = set $values "networkPolicy" $networkPolicy -}}
+{{- $_ = set $networkPolicy "ingress" (.Values.networkPolicy.ingress | default list) -}}
+{{- $metrics := include "helm-mcp-lib.metrics.values" . | fromJson -}}
+{{- if and $metrics.enabled (has (int $metrics.port) (list (int .Values.service.port) (int .Values.service.mcpPort))) -}}
+{{- $_ = set $values "observability" (mergeOverwrite (deepCopy (.Values.observability | default dict)) (dict "metrics" (dict "enabled" false))) -}}
 {{- end -}}
+{{- $memory := dig "limits" "memory" "" (.Values.resources | default dict) -}}
+{{- /* No memory limit (removed with null): the library would derive GOMEMLIMIT from its own default. */ -}}
+{{- if or (not $memory) (and (kindIs "string" $memory) (not (regexMatch "^[0-9]+(\\.[0-9]+)?(Ki|Mi|Gi|Ti|k|M|G|T)?$" $memory))) -}}
+{{- $_ = set $values "goSettings" (mergeOverwrite (deepCopy (.Values.goSettings | default dict)) (dict "goMemLimitFactor" -1)) -}}
 {{- end -}}
+{{- toJson $values -}}
 {{- end -}}
+
+{{/*
+The chart's NetworkPolicy ingress rules, as JSON: muster's peers on the MCP
+port and the gateway's on the REST port. A peer with a
+podSelector alone selects pods of the release namespace: when muster runs in
+another one (namespaces.default), the peer is held to it.
+*/}}
+{{- define "connector-manager.networkPolicyIngress" -}}
+{{- $ingress := list -}}
+{{- with .Values.networkPolicy.musterPeers -}}
+{{- $musterNamespace := include "connector-manager.musterNamespace" $ -}}
+{{- $peers := list -}}
+{{- range . -}}
+{{- $peer := deepCopy . -}}
+{{- /* An empty podSelector ({}: every pod) is present too. */ -}}
+{{- if and (hasKey $peer "podSelector") (not (hasKey $peer "namespaceSelector")) (not (hasKey $peer "ipBlock")) (ne $musterNamespace $.Release.Namespace) -}}
+{{- $_ := set $peer "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $musterNamespace)) -}}
 {{- end -}}
+{{- $peers = append $peers $peer -}}
+{{- end -}}
+{{- $ingress = append $ingress (dict "from" $peers "ports" (list (dict "protocol" "TCP" "port" (int $.Values.service.mcpPort)))) -}}
+{{- end -}}
+{{- with .Values.networkPolicy.gatewayPeers -}}
+{{- $ingress = append $ingress (dict "from" . "ports" (list (dict "protocol" "TCP" "port" (int $.Values.service.port)))) -}}
+{{- end -}}
+{{- toJson $ingress -}}
 {{- end -}}
 
 {{/*

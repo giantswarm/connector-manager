@@ -130,7 +130,7 @@
                         },
                         "openIDProvider": {
                             "type": "boolean",
-                            "description": "True for the OpenID Provider people sign in with, whose bearers are their ID tokens."
+                            "description": "Accept this issuer's ID tokens as bearer tokens and expose them to the server as the person's ID token, for forwarding (mcp-oauth TrustedIssuer.OpenIDProvider). Needs requireResourceAccessTokens false and acceptedTypHeaders without at+jwt. MCP forbids both accepting a token not issued for the resource and passing it on; mcp-oauth 2.0 removes this."
                         },
                         "subjectClaim": {
                             "type": "string",
@@ -349,52 +349,8 @@
                             "default": []
                         },
                         "storage": {
-                            "type": "object",
-                            "description": "Where sessions and tokens are stored.",
-                            "additionalProperties": false,
-                            "properties": {
-                                "type": {
-                                    "type": "string",
-                                    "description": "memory or valkey (OAUTH_STORAGE_BACKEND). memory is per pod and lost on restart, so it needs one replica.",
-                                    "enum": [
-                                        "memory",
-                                        "valkey"
-                                    ],
-                                    "default": "memory"
-                                },
-                                "valkey": {
-                                    "type": "object",
-                                    "description": "The Valkey server, with type valkey.",
-                                    "additionalProperties": false,
-                                    "properties": {
-                                        "address": {
-                                            "type": "string",
-                                            "description": "host:port (OAUTH_VALKEY_ADDR); required with type valkey.",
-                                            "default": ""
-                                        },
-                                        "password": {
-                                            "type": "object",
-                                            "description": "The Valkey password.",
-                                            "additionalProperties": false,
-                                            "properties": {
-                                                "secretKeyRef": {
-                                                    "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
-                                                    "description": "Secret key with the password (OAUTH_VALKEY_PASSWORD_FILE). Empty name sets none.",
-                                                    "default": {
-                                                        "key": "password",
-                                                        "name": ""
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        "tls": {
-                                            "type": "boolean",
-                                            "description": "Connect with TLS (OAUTH_VALKEY_TLS).",
-                                            "default": true
-                                        }
-                                    }
-                                }
-                            }
+                            "$ref": "#/$defs/oauth.schema.json/properties/storage",
+                            "description": "Deprecated: set oauth.storage. Read when oauth.storage is not set."
                         }
                     }
                 },
@@ -441,7 +397,7 @@
                         },
                         "requireResourceAccessTokens": {
                             "type": "boolean",
-                            "description": "Require access tokens issued for this protected resource (OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, MCP authorization, RFC 8707). Set false only for explicit ID-token compatibility; that mode does not meet MCP resource audience binding requirements.",
+                            "description": "Require access tokens issued for this protected resource (OAUTH_REQUIRE_RESOURCE_ACCESS_TOKENS, MCP authorization, RFC 8707). False accepts a token of trustedIssuers whose audiences do not name the resource, such as an ID token through an openIDProvider entry, and is refused without trustedIssuers; that does not meet MCP's resource audience binding.",
                             "default": true
                         },
                         "resource": {
@@ -451,11 +407,70 @@
                         },
                         "trustedIssuers": {
                             "type": "array",
-                            "description": "Explicit JWT trust anchors (OAUTH_TRUSTED_ISSUERS), set only by installation administrators. With requireResourceAccessTokens true, accepted access-token audiences must name the protected resource. With false and an empty list, derive ID-token compatibility for authorizationServer.openIDProvider from its client ID and global.identity.kubernetes.audiences.",
+                            "description": "The issuers whose JWTs are accepted as bearer tokens (OAUTH_TRUSTED_ISSUERS): trust anchors, set only by installation administrators. Nothing is trusted that is not listed here. With requireResourceAccessTokens true, an accepted token's audiences must also name the protected resource.",
                             "items": {
                                 "$ref": "#/$defs/oauth.schema.json/$defs/trustedIssuer"
                             },
                             "default": []
+                        }
+                    }
+                },
+                "storage": {
+                    "type": "object",
+                    "description": "Where the server's OAuth state is stored: the tokens and sessions it issues when its authorization server runs, and the third-party grants it holds and their connect flows either way.",
+                    "additionalProperties": false,
+                    "properties": {
+                        "type": {
+                            "type": "string",
+                            "description": "memory or valkey (OAUTH_STORAGE_BACKEND). memory is per pod and lost on restart, so it needs one replica and loses the people's grants on every restart.",
+                            "enum": [
+                                "memory",
+                                "valkey"
+                            ],
+                            "default": "memory"
+                        },
+                        "valkey": {
+                            "type": "object",
+                            "description": "The Valkey server, with type valkey.",
+                            "additionalProperties": false,
+                            "properties": {
+                                "address": {
+                                    "type": "string",
+                                    "description": "host:port (OAUTH_VALKEY_ADDR); required with type valkey.",
+                                    "default": ""
+                                },
+                                "keyPrefix": {
+                                    "type": "string",
+                                    "description": "Literal prefix for mcp-oauth storage keys (OAUTH_VALKEY_KEY_PREFIX). Empty omits the variable. mcp-oauth defaults to mcp:.",
+                                    "default": "",
+                                    "pattern": "^[^*?\\[\\]\\\\]*$"
+                                },
+                                "password": {
+                                    "type": "object",
+                                    "description": "The Valkey password.",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "secretKeyRef": {
+                                            "$ref": "#/$defs/oauth.schema.json/$defs/keyRef",
+                                            "description": "Secret key with the password (OAUTH_VALKEY_PASSWORD_FILE). Empty name sets none.",
+                                            "default": {
+                                                "key": "password",
+                                                "name": ""
+                                            }
+                                        }
+                                    }
+                                },
+                                "tls": {
+                                    "type": "boolean",
+                                    "description": "Connect with TLS (OAUTH_VALKEY_TLS).",
+                                    "default": true
+                                },
+                                "username": {
+                                    "type": "string",
+                                    "description": "Valkey ACL username (OAUTH_VALKEY_USERNAME). Empty omits the variable. mcp-oauth uses Valkey's default user when no username is supplied.",
+                                    "default": ""
+                                }
+                            }
                         }
                     }
                 }
@@ -478,7 +493,13 @@
         },
         "ciliumNetworkPolicy": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": true,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "The chart renders no CiliumNetworkPolicy, also when the platform's cluster values turn this on: helm-mcp-lib's would admit muster from the release namespace only, and no gateway."
+                }
+            }
         },
         "cluster": {
             "type": "object",
@@ -626,9 +647,6 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-                "name": {
-                    "type": "string"
-                },
                 "pullPolicy": {
                     "type": "string",
                     "enum": [
@@ -636,6 +654,14 @@
                         "IfNotPresent",
                         "Never"
                     ]
+                },
+                "registry": {
+                    "type": "string",
+                    "description": "Registry of the image (formerly `registry.domain`)."
+                },
+                "repository": {
+                    "type": "string",
+                    "description": "Repository of the image (formerly `image.name`)."
                 },
                 "tag": {
                     "type": "string",
@@ -713,7 +739,7 @@
                                 },
                                 "requiredAudiences": {
                                     "type": "array",
-                                    "description": "Audiences muster requests at login for the Kubernetes API server; empty is `global.identity.kubernetes.audiences`. The trusted issuer must accept each: an audience the derived one does not accept fails the render until `oauth.resourceServer.trustedIssuers` lists it.",
+                                    "description": "Audiences muster requests at login for the Kubernetes API server; empty is `global.identity.kubernetes.audiences`. The OpenID Provider's entry in `oauth.resourceServer.trustedIssuers` must list each in its `audiences`.",
                                     "items": {
                                         "type": "string"
                                     }
@@ -842,6 +868,30 @@
                         }
                     }
                 },
+                "ingress": {
+                    "type": "array",
+                    "description": "Further ingress rules (NetworkPolicyIngressRules), after the chart's own for `musterPeers` and `gatewayPeers`: by default Alloy's scrape of the metrics port. helm-mcp-lib's default rules never apply: an empty list or null adds none.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "from": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                }
+                            },
+                            "ports": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                }
+                            }
+                        }
+                    }
+                },
                 "musterPeers": {
                     "type": "array",
                     "description": "Peers admitted to the MCP port: muster's pods.",
@@ -869,7 +919,7 @@
         "oauth": {
             "$ref": "#/$defs/oauth.schema.json",
             "type": "object",
-            "description": "mcp-oauth's settings in helm-mcp-lib's layout (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`, `oauth.encryptionKey`; see helm-mcp-lib's `oauth` schema), rendered into the `OAUTH_*` environment by the library. connector-manager is a resource server only: it requires the person's ID token on both listeners, validates it against the OpenID Provider's keys and presents it at the Kubernetes API. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only. With no `oauth.encryptionKey.secretKeyRef.name`, the chart generates this server's own key in `<fullname>-oauth-encryption-key` and mounts it; an offline render (`helm template`) carries no key, so name a Secret of your own where manifests are rendered offline. The schema is the library's `oauth` schema at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal.",
+            "description": "mcp-oauth's settings in helm-mcp-lib's layout (`oauth.authorizationServer.openIDProvider`, `oauth.resourceServer`, `oauth.encryptionKey`; see helm-mcp-lib's `oauth` schema), rendered into the `OAUTH_*` environment by the library. connector-manager is a resource server only: it requires the person's ID token on both listeners, validates it against the OpenID Provider's keys and presents it at the Kubernetes API. It trusts only the issuers `oauth.resourceServer.trustedIssuers` lists: required with oauth.enabled. Off, calls act with the ServiceAccount, which may write no connector: for a local development setup only. With no `oauth.encryptionKey.secretKeyRef.name`, the chart generates this server's own key in `<fullname>-oauth-encryption-key` and mounts it; an offline render (`helm template`) carries no key, so name a Secret of your own where manifests are rendered offline. The schema is the library's `oauth` schema at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal.",
             "unevaluatedProperties": false
         },
         "podSecurityContext": {
@@ -904,20 +954,12 @@
                 }
             }
         },
-        "registry": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "domain": {
-                    "type": "string"
-                }
-            }
-        },
         "replicaCount": {
             "type": "integer"
         },
         "resources": {
             "type": "object",
+            "description": "The server container's resources, as written: null removes a key. The memory limit also sets GOMEMLIMIT (85% of it).",
             "additionalProperties": false,
             "properties": {
                 "limits": {
@@ -925,6 +967,9 @@
                     "additionalProperties": false,
                     "properties": {
                         "cpu": {
+                            "type": "string"
+                        },
+                        "ephemeral-storage": {
                             "type": "string"
                         },
                         "memory": {
@@ -937,6 +982,9 @@
                     "additionalProperties": false,
                     "properties": {
                         "cpu": {
+                            "type": "string"
+                        },
+                        "ephemeral-storage": {
                             "type": "string"
                         },
                         "memory": {
