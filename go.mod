@@ -6,7 +6,7 @@ require (
 	filippo.io/age v1.4.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/giantswarm/credential-api/client v0.8.0
-	github.com/giantswarm/gitops-commit v0.24.0
+	github.com/giantswarm/gitops-commit v0.25.0
 	github.com/giantswarm/mcp-oauth v1.43.0
 	github.com/giantswarm/mcp-toolkit v0.21.1
 	github.com/giantswarm/mcp-toolkit/k8s v0.6.0
