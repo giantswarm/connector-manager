@@ -475,6 +475,38 @@
                     }
                 }
             }
+        },
+        "mcp.schema.json": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "description": "The server's MCP endpoint. helm-mcp-lib fills in every key left out.",
+            "additionalProperties": false,
+            "properties": {
+                "allowedHosts": {
+                    "type": "array",
+                    "description": "Host header values the server is reached by (mcp-toolkit MCP_ALLOWED_HOSTS). Empty, only a request on a loopback listener has its Host checked; with any listed, every request's Host must be one of them or a loopback host, the Service name muster calls included. List the public host when a proxy in the pod forwards to a loopback listener.",
+                    "default": [],
+                    "items": {
+                        "type": "string",
+                        "minLength": 1
+                    }
+                },
+                "allowedOrigins": {
+                    "type": "array",
+                    "description": "Browser origins trusted for cross-origin MCP requests (mcp-toolkit MCP_ALLOWED_ORIGINS), each scheme://host[:port] with scheme http or https.",
+                    "default": [],
+                    "items": {
+                        "type": "string",
+                        "pattern": "^https?://[^/?#]+$"
+                    }
+                },
+                "path": {
+                    "type": "string",
+                    "description": "The MCP endpoint's path on the http port.",
+                    "default": "/mcp",
+                    "pattern": "^/"
+                }
+            }
         }
     },
     "type": "object",
@@ -683,14 +715,9 @@
             "type": "string"
         },
         "mcp": {
+            "$ref": "#/$defs/mcp.schema.json",
             "type": "object",
-            "additionalProperties": false,
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path of the MCP endpoint."
-                }
-            }
+            "description": "The MCP endpoint's path, and the hosts and browser origins both listeners accept (helm-mcp-lib's `mcp` schema), rendered into MCP_ALLOWED_HOSTS and MCP_ALLOWED_ORIGINS by the library."
         },
         "muster": {
             "type": "object",
