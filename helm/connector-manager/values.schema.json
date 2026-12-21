@@ -811,7 +811,7 @@
             "properties": {
                 "default": {
                     "type": "string",
-                    "description": "muster's namespace, a location of the platform's Public connectors (the tools without `organization`), and where the registration goes. Empty is the release namespace."
+                    "description": "muster's namespace, a namespace of the platform's Public connectors (the tools without `organization`), and where the registration goes. Empty is the release namespace."
                 },
                 "flux": {
                     "type": "string",
@@ -819,7 +819,7 @@
                 },
                 "public": {
                     "type": "string",
-                    "description": "The Platform public namespace (`public-agents`) once the installation's Change-over is on: new Public connectors go there, except one that forwards the person's identity, which goes to muster's namespace. Public connectors are found in either location. Empty: new Public connectors go to muster's namespace."
+                    "description": "The Platform public namespace (`public-agents`) once the installation's Change-over is on: new Public connectors go there, except one that forwards the person's identity, which goes to muster's namespace. Public connectors are found in either namespace. Empty: new Public connectors go to muster's namespace."
                 },
                 "selector": {
                     "type": [

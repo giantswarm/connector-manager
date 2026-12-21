@@ -183,7 +183,7 @@ func testOwners(t *testing.T, h *harness) {
 		h.assertAbsent(platformNS, "plain-after")
 	})
 
-	t.Run("after the Change-over a connector not moved yet is found and changed in muster's namespace, and list reads both locations", func(t *testing.T) {
+	t.Run("after the Change-over a connector not moved yet is found and changed in muster's namespace, and list reads both namespaces", func(t *testing.T) {
 		text, isErr := after.tool("editor", ToolSuspendConnector, map[string]any{"name": "not-moved"})
 		require.False(t, isErr, text)
 		assert.Equal(t, true, nested(t, h.get(platformNS, "not-moved"), "spec", "suspended"))
@@ -196,7 +196,7 @@ func testOwners(t *testing.T, h *harness) {
 		assert.Subset(t, listed(t, text), []string{platformNS + "/not-moved", publicNS + "/relocated"})
 	})
 
-	t.Run("a new Public connector under a name the platform uses, in either location, is refused, naming what uses it", func(t *testing.T) {
+	t.Run("a new Public connector under a name the platform uses, in either namespace, is refused, naming what uses it", func(t *testing.T) {
 		for _, row := range []struct {
 			h          *harness
 			name, uses string
@@ -212,7 +212,7 @@ func testOwners(t *testing.T, h *harness) {
 		h.assertAbsent(publicNS, "not-moved")
 	})
 
-	t.Run("one name in both locations of the Public connectors is refused on every call, and neither object changes", func(t *testing.T) {
+	t.Run("one name in both namespaces of the Public connectors is refused on every call, and neither object changes", func(t *testing.T) {
 		versions := map[string]string{platformNS: h.get(platformNS, "twin").GetResourceVersion(), publicNS: h.get(publicNS, "twin").GetResourceVersion()}
 		for _, tool := range append([]string{ToolGetConnector, ToolCreateConnector}, writeTools...) {
 			text, isErr := after.tool("editor", tool, callArgs(tool, "twin", nil))
@@ -242,7 +242,7 @@ func testOwners(t *testing.T, h *harness) {
 		}
 	})
 
-	t.Run("a caller who may read Public connectors in one location lists those, and a call on a name is refused until it may read both", func(t *testing.T) {
+	t.Run("a caller who may read Public connectors in one namespace lists those, and a call on a name is refused until it may read both", func(t *testing.T) {
 		text, isErr := after.tool("viewer", ToolListConnectors, nil)
 		require.False(t, isErr, text)
 		names := listed(t, text)
@@ -262,12 +262,12 @@ func testOwners(t *testing.T, h *harness) {
 			user  string
 			h     *harness
 			owner map[string]any
-			// name is a connector of the location the call names that no
+			// name is a connector of the namespace the call names that no
 			// Kustomization applies, so that only RBAC refuses its writes.
 			name                   string
 			update, remove, create bool
 		}{
-			// Connector admins: of the platform's locations, and of acme's.
+			// Connector admins: of the platform's namespaces, and of acme's.
 			{"editor", h, nil, "not-moved", true, true, true},
 			{"editor", after, nil, "relocated", true, true, true},
 			{"orgadmin", h, acmeOwn, "shared", true, true, true},

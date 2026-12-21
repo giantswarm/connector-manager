@@ -37,16 +37,16 @@ Every tool takes `organization` and `public`, as agent-manager's tools do; no to
   `mcpServerNamespaceSelector`). An Organization with the Agent Platform off, or whose namespace is
   not reported or labelled yet, answers `conflict`.
 - **The platform's Public connectors.** Without `organization` a call acts on the platform's Public
-  connectors. They have two locations: muster's namespace, and, once the installation's Change-over is
+  connectors. They have two namespaces: muster's namespace, and, once the installation's Change-over is
   on, the Platform public namespace (the chart's `namespaces.public`, `public-agents`). A new one goes
   to the Platform public namespace then, and to muster's namespace before. One that forwards the
   person's identity (`family`, `auth.requiredAudiences`, `auth.forwardToken`, `auth.forwardIdentity`,
   `auth.tokenExchange` or `auth.type: sigv4`, which muster's admission allows in its own namespace
   only) goes to muster's namespace in both cases. An existing one is found where it is, in either
-  location, and `list_connectors` reads both: each location the person may list connectors in. A call on
-  one name needs `get` in both locations, so that no location the person cannot read hides the name there.
-  A create under a name the platform already uses, in either location, is refused, naming what uses it;
-  one name in both locations refuses every call on it, and neither object changes, until one is renamed
+  namespace, and `list_connectors` reads both: each namespace the person may list connectors in. A call on
+  one name needs `get` in both namespaces, so that no namespace the person cannot read hides the name there.
+  A create under a name the platform already uses, in either namespace, is refused, naming what uses it;
+  one name in both namespaces refuses every call on it, and neither object changes, until one is renamed
   in Git.
 - **Platform servers.** An `MCPServer` with the label `agent-platform.giantswarm.io/tool-group` is a
   Platform server, not a connector: `list_connectors` and `get_connector` leave it out, and every
@@ -55,8 +55,8 @@ Every tool takes `organization` and `public`, as agent-manager's tools do; no to
 Each call asks the API server, as the person, whether they may use the call's verbs on
 `mcpservers`, so a person without them gets `forbidden`, not `not_found`, for an existing connector
 and a missing one alike; the refusal names the verbs and a namespace. In an organization's namespace the verbs are
-checked before the connector is read. For a Public connector `get` is checked in both locations before
-it is read, then the call's other verbs where it is found; a name in neither location answers
+checked before the connector is read. For a Public connector `get` is checked in both namespaces before
+it is read, then the call's other verbs where it is found; a name in neither namespace answers
 `not_found` only to a person who may use those verbs in one of them. A write to an existing
 connector carries the UID and `resourceVersion` of the object it read, so a change made in between,
 or a connector deleted and created again under the name, is a conflict and changes nothing.
@@ -64,12 +64,12 @@ or a connector deleted and created again under the name, is a conflict and chang
 `get_connector` and `list_connectors` tell the person what they may do: each connector carries
 `permissions` with `updateConnector` (for `update_connector`, `suspend_connector`,
 `restart_connector` and `set_connector_approval`) and `deleteConnector`, and a list carries
-`permissions.createConnectors` for the location where `create_connector` puts a new connector of the
+`permissions.createConnectors` for the namespace where `create_connector` puts a new connector of the
 call's owner (an organization's namespace, its public namespace, or where a new Public connector
 goes). Each is one access review of that verb on `mcpservers`, asked as the person with the
 attributes the write's own check uses: `false` when it is denied, left out when the review failed
 (not known). It is a hint: the write also needs `get` on the connector, and for a Public connector
-`get` on its name in both locations, which a list does not ask, and every write is still checked as
+`get` on its name in both namespaces, which a list does not ask, and every write is still checked as
 the person, admission included. muster's approval prompts are not permissions.
 
 The build is in the MCP `serverInfo`. Without commit mode the write tools' `mode` offers `apply`

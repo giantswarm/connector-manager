@@ -67,7 +67,7 @@ type Connector struct {
 	ETag string `json:"etag,omitempty"`
 	// Permissions is what the caller may do with the connector: get and list
 	// answer it, a write's answer leaves it out.
-	Permissions *Permissions `json:"permissions,omitempty" doc:"What you may do with the connector, on get and list. Each is the answer of one Kubernetes access review asked as you, for the write's own verb on the connector: false when it is denied, left out when the review failed (not known). A hint only: the write also needs get on the connector (for a Public connector, on its name in both locations), and every write is still checked as you, admission included"`
+	Permissions *Permissions `json:"permissions,omitempty" doc:"What you may do with the connector, on get and list. Each is the answer of one Kubernetes access review asked as you, for the write's own verb on the connector: false when it is denied, left out when the review failed (not known). A hint only: the write also needs get on the connector (for a Public connector, on its name in both namespaces), and every write is still checked as you, admission included"`
 }
 
 // Permissions is what the caller may do with a connector. Each is the answer
@@ -75,7 +75,7 @@ type Connector struct {
 // write's own verb with the attributes authorize asks it with; nil, and left
 // out of the answer, when its review failed: not known. The write also needs
 // get on the connector, and for a Public connector get on its name in each
-// location, which a hint does not ask: get_connector has checked them, a list
+// namespace, which a hint does not ask: get_connector has checked them, a list
 // has not.
 type Permissions struct {
 	// UpdateConnector: update on this connector (mcpservers, its namespace

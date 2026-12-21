@@ -1273,7 +1273,7 @@ func (h *harness) seedCluster() {
 	bind(gitOrgNS, "gitadmin", "mcpserver-viewer")
 	bind(gitOrgNS, "gitadmin", "mcpserver-editor")
 	bind(gitOrgNS, "gitadmin", "secret-writer")
-	// updater reads and updates connectors in the platform's locations and
+	// updater reads and updates connectors in the platform's namespaces and
 	// acme's, deletes none, and creates them in muster's namespace and acme's
 	// public namespace only.
 	for _, ns := range []string{platformNS, publicNS, orgNS, orgPublicNS} {
@@ -1390,7 +1390,7 @@ func (h *harness) seedCluster() {
 		"metadata": map[string]any{"name": "existing"},
 		"spec":     map[string]any{"type": "streamable-http", "url": "https://ops.example.com/mcp", "headers": map[string]any{"X-Muster-Toolset": "ops-tools"}},
 	})
-	// A Platform server; a name in both locations of the Public connectors;
+	// A Platform server; a name in both namespaces of the Public connectors;
 	// one Public connector not moved yet and one moved; one name in acme's
 	// namespace and in beta's public namespace.
 	for _, namespace := range []string{platformNS, orgNS} {

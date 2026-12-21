@@ -4,7 +4,7 @@
 // Organizations, namespaces and Flux objects only.
 //
 // A call names an organization, and with public its public namespace, or no
-// organization for the platform's Public connectors (location.go). An
+// organization for the platform's Public connectors (namespace.go). An
 // organization is resolved first, and answers not found to a caller not
 // admitted to it (organization.go). Then the caller's permission is checked
 // with self-subject access reviews, so that a caller without the call's
@@ -59,7 +59,7 @@ type Clients interface {
 // Config is what the service knows of its installation.
 type Config struct {
 	// MusterNamespace is muster's namespace, the platform's release
-	// namespace: a location of the platform's Public connectors, which muster
+	// namespace: a namespace of the platform's Public connectors, which muster
 	// always serves.
 	MusterNamespace string
 	// PublicNamespace is the Platform public namespace, where new Public
@@ -144,11 +144,11 @@ type Result struct {
 // Listing is list_connectors's answer.
 type Listing struct {
 	Connectors []connector.Connector `json:"connectors"`
-	// Permissions is what the caller may do in the location the call names.
+	// Permissions is what the caller may do in the namespace the call names.
 	Permissions ListPermissions `json:"permissions"`
 }
 
-// ListPermissions is what the caller may do in the location a list_connectors
+// ListPermissions is what the caller may do in the namespace a list_connectors
 // call names, a SelfSubjectAccessReview asked with the caller's own token, as
 // connector.Permissions are.
 type ListPermissions struct {
@@ -165,8 +165,8 @@ type ListPermissions struct {
 const reviewConcurrency = 8
 
 // List lists the connectors of an organization, or the platform's Public
-// connectors in each location the caller may list them, each with what the
-// caller may do with it, and whether the caller may create one in the location
+// connectors in each namespace the caller may list them, each with what the
+// caller may do with it, and whether the caller may create one in the namespace
 // the call names. Platform servers are left out.
 func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
 	if err := o.check(); err != nil {
@@ -195,8 +195,8 @@ func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
 		}
 	}
 	// A new connector of an organization goes to the namespace listed; a new
-	// Public connector to its location by its spec, which a list has none of.
-	create := s.newPublicLocation(nil)
+	// Public connector to its namespace by its spec, which a list has none of.
+	create := s.newPublicNamespace(nil)
 	if o.Organization != "" {
 		create = namespaces[0]
 	}

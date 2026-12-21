@@ -47,14 +47,14 @@ mcp:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/
   allowedOrigins: []
 
 namespaces:
-  # -- muster's namespace, a location of the platform's Public connectors (the
+  # -- muster's namespace, a namespace of the platform's Public connectors (the
   # tools without `organization`), and where the registration goes. Empty is
   # the release namespace.
   default: ""
   # -- The Platform public namespace (`public-agents`) once the installation's
   # Change-over is on: new Public connectors go there, except one that
   # forwards the person's identity, which goes to muster's namespace. Public
-  # connectors are found in either location. Empty: new Public connectors go to
+  # connectors are found in either namespace. Empty: new Public connectors go to
   # muster's namespace.
   public: ""
   # -- muster's `mcpServerNamespaceSelector`: the organizations' namespaces
