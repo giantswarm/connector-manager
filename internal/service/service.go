@@ -4,7 +4,7 @@
 // Organizations, namespaces and Flux objects only.
 //
 // A call names an organization, and with public its public namespace, or no
-// organization for the platform's Public connectors (place.go). An
+// organization for the platform's Public connectors (namespace.go). An
 // organization is resolved first, and answers not found to a caller not
 // admitted to it (organization.go). Then the caller's permission is checked
 // with self-subject access reviews, so that a caller without the call's
@@ -23,6 +23,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
@@ -59,7 +61,7 @@ type Clients interface {
 // Config is what the service knows of its installation.
 type Config struct {
 	// MusterNamespace is muster's namespace, the platform's release
-	// namespace: a place of the platform's Public connectors, which muster
+	// namespace: a namespace of the platform's Public connectors, which muster
 	// always serves.
 	MusterNamespace string
 	// PublicNamespace is the Platform public namespace, where new Public
@@ -101,7 +103,7 @@ func (s *Service) CommitEnabled() bool { return s.committer != nil }
 // Write identifies one write: the connector, how it lands and whether it is
 // only checked.
 type Write struct {
-	Owner
+	organization.Owner
 	// Namespace is where the write acts: the service sets it from Owner.
 	Namespace string
 	Name      string
@@ -144,11 +146,11 @@ type Result struct {
 // Listing is list_connectors's answer.
 type Listing struct {
 	Connectors []connector.Connector `json:"connectors"`
-	// Permissions is what the caller may do in the place the call names.
+	// Permissions is what the caller may do in the namespace the call names.
 	Permissions ListPermissions `json:"permissions"`
 }
 
-// ListPermissions is what the caller may do in the place a list_connectors
+// ListPermissions is what the caller may do in the namespace a list_connectors
 // call names, a SelfSubjectAccessReview asked with the caller's own token, as
 // connector.Permissions are.
 type ListPermissions struct {
@@ -165,11 +167,11 @@ type ListPermissions struct {
 const reviewConcurrency = 8
 
 // List lists the connectors of an organization, or the platform's Public
-// connectors in each place the caller may list them, each with what the
-// caller may do with it, and whether the caller may create one in the place
+// connectors in each namespace the caller may list them, each with what the
+// caller may do with it, and whether the caller may create one in the namespace
 // the call names. Platform servers are left out.
-func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
-	if err := o.check(); err != nil {
+func (s *Service) List(ctx context.Context, o organization.Owner) (*Listing, error) {
+	if err := o.Validate(); err != nil {
 		return nil, err
 	}
 	caller, err := s.clients.Caller(ctx)
@@ -195,8 +197,8 @@ func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
 		}
 	}
 	// A new connector of an organization goes to the namespace listed; a new
-	// Public connector to its place by its spec, which a list has none of.
-	create := s.newPublicPlace(nil)
+	// Public connector to its namespace by its spec, which a list has none of.
+	create := s.newPublicNamespace(nil)
 	if o.Organization != "" {
 		create = namespaces[0]
 	}
@@ -217,11 +219,11 @@ func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
 
 // Get reads one connector of an organization, or one of the platform's
 // Public connectors where it is, with what the caller may do with it.
-func (s *Service) Get(ctx context.Context, o Owner, name string) (*connector.Connector, error) {
+func (s *Service) Get(ctx context.Context, o organization.Owner, name string) (*connector.Connector, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: name is required", apperr.ErrInvalid)
 	}
-	if err := o.check(); err != nil {
+	if err := o.Validate(); err != nil {
 		return nil, err
 	}
 	caller, err := s.clients.Caller(ctx)
@@ -264,7 +266,7 @@ func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*co
 		return nil, err
 	}
 	if owner := applied.Owner; owner != nil && owner.Unconfirmed == "" {
-		c.ManagedInGit = owner.String()
+		c.Kustomization = owner.String()
 	}
 	c.CredentialReferences = connector.CredentialReferences(obj)
 	gitops.MarkAppliedCredentials(ctx, s.clients.Own().Dynamic, applied, c)
@@ -654,7 +656,7 @@ func (s *Service) prepare(w Write) (Write, error) {
 	if w.Mode == "" {
 		w.Mode = ModeApply
 	}
-	if err := w.check(); err != nil {
+	if err := w.Validate(); err != nil {
 		return w, err
 	}
 	switch {
