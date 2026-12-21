@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/giantswarm/mcp-oauth/handler"
+	"github.com/giantswarm/mcp-toolkit/k8s/display"
 	"github.com/giantswarm/mcp-toolkit/openapi"
 	"github.com/giantswarm/muster/v5/pkg/toolapproval"
 
@@ -72,7 +73,8 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	huma.Register(api, operation(http.MethodGet, "getConnector", ToolGetConnector, "/connectors/{name}",
 		"Get one connector", "Header values are hidden. The `ETag` header carries the connector's `etag` as an entity tag, for `If-Match`."), h.get)
 	huma.Register(api, writeOperation(api, http.MethodPatch, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
-		"Change the spec fields sent", "Only the fields of `spec` that the body sends change; a field left out keeps its stored value. "+
+		"Change the spec fields, title or tags sent", "The body sends `spec`, `title` or `tags`; what it leaves out keeps its stored value. `title: \"\"` and `tags: []` remove them. "+
+			"Only the fields of `spec` that the body sends change; a field left out keeps its stored value. "+
 			"A field sent replaces its whole value, an object or a list too; `\"\"`, `[]` or `{}` clears it, and `null` removes it (JSON Merge Patch, RFC 7396). "+
 			"A null `autoStart` counts as left out, as on create, and keeps its stored value (`true` when none is stored). "+
 			"The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. "+
@@ -216,11 +218,52 @@ const specDoc = "A muster MCPServer spec (muster's API types; the API server's C
 	"A credential in a plain `headers` value is refused. `approval` (the body's own `preset` or `approval` on a create) and `restartRequestedAt` are refused here."
 
 type createBody struct {
-	Name string     `json:"name" doc:"The connector's name (the MCPServer)"`
-	Spec specObject `json:"spec"`
+	Name  string     `json:"name" doc:"The connector's name (the MCPServer)"`
+	Spec  specObject `json:"spec"`
+	Title *string    `json:"title,omitempty" doc:"The name people see in place of name"`
+	Tags  *tagList   `json:"tags,omitempty"`
 	ApprovalFields
 	WriteFields
 	RequestID string `json:"requestId,omitempty" maxLength:"128" doc:"Any new value starts a new key entry after one was cancelled or ended uncertain"`
+}
+
+// tagsDoc describes the tags member.
+const tagsDoc = "Words UIs filter and group the connector by: lowercase letters and digits joined by single hyphens, unique"
+
+// tagList is a create's tags: at most display.MaxTags.
+type tagList []string
+
+// Schema is display's tag rules.
+func (tagList) Schema(huma.Registry) *huma.Schema {
+	schema := tagsSchema(tagsDoc)
+	schema.MaxItems = ptr(display.MaxTags)
+	return schema
+}
+
+// tagUpdateList is an update's tags: a list already past display.MaxTags
+// may be sent back or shortened, so its schema has no maxItems.
+type tagUpdateList []string
+
+// Schema is display's tag rules, without the limit.
+func (tagUpdateList) Schema(huma.Registry) *huma.Schema {
+	return tagsSchema(tagsDoc + "; replaces the stored list, `[]` removes it, left out keeps it")
+}
+
+func tagsSchema(doc string) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeArray, UniqueItems: true, Description: doc,
+		Items: &huma.Schema{Type: huma.TypeString, Pattern: display.TagPattern, MaxLength: ptr(display.MaxTagLength)}}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+// bodyDisplay is the title and tags a body sends.
+func bodyDisplay[T ~[]string](title *string, tags *T) connector.Display {
+	d := connector.Display{Title: title}
+	if tags != nil {
+		list := []string(*tags)
+		d.Tags = &list
+	}
+	return d
 }
 
 // presetName is the name of one of muster's approval presets.
@@ -301,7 +344,9 @@ type approvalInput struct {
 }
 
 type updateBody struct {
-	Spec specObject `json:"spec"`
+	Spec  specObject     `json:"spec,omitempty"`
+	Title *string        `json:"title,omitempty" doc:"The name people see in place of name; \"\" removes it, left out keeps it"`
+	Tags  *tagUpdateList `json:"tags,omitempty"`
 	WriteFields
 	RequestID string `json:"requestId,omitempty" maxLength:"128" doc:"Any new value starts a new key entry after one was cancelled or ended uncertain"`
 }
@@ -398,7 +443,7 @@ func (h *REST) get(ctx context.Context, in *NameParams) (*connectorOutput, error
 
 func (h *REST) create(ctx context.Context, in *createInput) (*resultOutput, error) {
 	ctx = withRequest(ctx, ToolCreateConnector, in.RawBody)
-	res, err := h.svc.Create(ctx, in.Body.write(in.Body.Name), connector.Spec(in.Body.Spec), in.Body.args(nil))
+	res, err := h.svc.Create(ctx, in.Body.write(in.Body.Name), connector.Spec(in.Body.Spec), bodyDisplay(in.Body.Title, in.Body.Tags), in.Body.args(nil))
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
@@ -412,7 +457,7 @@ func (h *REST) update(ctx context.Context, in *updateInput) (*resultOutput, erro
 	if w.IfMatch, err = entityTag(in.IfMatch); err != nil {
 		return nil, h.problem(ctx, err)
 	}
-	res, err := h.svc.Update(ctx, w, connector.Spec(in.Body.Spec))
+	res, err := h.svc.Update(ctx, w, connector.Spec(in.Body.Spec), bodyDisplay(in.Body.Title, in.Body.Tags))
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}

@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/display"
+
 	"github.com/giantswarm/connector-manager/internal/apperr"
 )
 
@@ -175,3 +177,46 @@ func TestMergeChangesOnlyTheFieldsSent(t *testing.T) {
 		})
 	}
 }
+
+func TestFromObjectReadsTitleAndTags(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{"url": "https://docs.example.com/mcp"})
+	obj.SetAnnotations(map[string]string{display.TitleAnnotation: "Docs", display.TagsAnnotation: "docs,Product,docs"})
+	c := FromObject(obj)
+	assert.Equal(t, "Docs", c.Title)
+	assert.Equal(t, []string{"docs", "product"}, c.Tags)
+}
+
+func TestETagChangesWithTitleAndTags(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{})
+	untitled := ETag(obj)
+	require.NoError(t, Display{Title: ptr("Docs")}.Apply(obj))
+	titled := ETag(obj)
+	assert.NotEqual(t, untitled, titled)
+	require.NoError(t, Display{Tags: &[]string{"docs"}}.Apply(obj))
+	assert.NotEqual(t, titled, ETag(obj))
+}
+
+func TestDisplayApply(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{})
+	require.NoError(t, Display{Title: ptr(" Docs "), Tags: &[]string{"docs"}}.Apply(obj))
+	assert.Equal(t, map[string]string{display.TitleAnnotation: "Docs", display.TagsAnnotation: "docs"}, obj.GetAnnotations())
+
+	require.NoError(t, Display{}.Apply(obj))
+	assert.Equal(t, map[string]string{display.TitleAnnotation: "Docs", display.TagsAnnotation: "docs"}, obj.GetAnnotations(), "nil fields keep")
+
+	err := Display{Title: ptr("Other"), Tags: &[]string{"Docs"}}.Apply(obj)
+	require.ErrorIs(t, err, apperr.ErrInvalid)
+	require.ErrorIs(t, err, display.ErrInvalidTags)
+	assert.Equal(t, "Docs", display.Title(obj), "a refusal changes nothing")
+
+	require.NoError(t, Display{Title: ptr(""), Tags: &[]string{}}.Apply(obj))
+	assert.Empty(t, obj.GetAnnotations())
+}
+
+func TestDisplayIsZero(t *testing.T) {
+	assert.True(t, Display{}.IsZero())
+	assert.False(t, Display{Title: ptr("")}.IsZero())
+	assert.False(t, Display{Tags: &[]string{}}.IsZero())
+}
+
+func ptr[T any](v T) *T { return &v }

@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+	"github.com/giantswarm/mcp-toolkit/k8s/display"
 	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,8 +52,12 @@ type Spec = map[string]any
 // with header values hidden, muster's status, and the Flux object that
 // applies it from git, if any.
 type Connector struct {
-	Name                 string                `json:"name"`
-	Namespace            string                `json:"namespace"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	// Title is the name people see in place of Name, as MCP's title is.
+	Title string `json:"title,omitempty" doc:"The name people see in place of name; left out when none is set"`
+	// Tags are the words UIs filter and group connectors by.
+	Tags                 []string              `json:"tags,omitempty" doc:"The words UIs filter and group the connector by; left out when none is set"`
 	Spec                 Spec                  `json:"spec"`
 	Status               map[string]any        `json:"status,omitempty"`
 	CredentialReferences []CredentialReference `json:"credentialReferences,omitempty"`
@@ -88,10 +93,11 @@ type Permissions struct {
 
 // FromObject is the connector an MCPServer object holds, header values
 // hidden. Its etag is mcp-toolkit's (k8s.ETag): weak, built from the
-// object's uid and generation, so muster's status updates do not change it,
-// and a connector deleted and created again under its name gets another.
+// object's uid and generation and its title and tags, so muster's status
+// updates do not change it, and a connector deleted and created again under
+// its name gets another.
 func FromObject(obj *unstructured.Unstructured) *Connector {
-	c := &Connector{Name: obj.GetName(), Namespace: obj.GetNamespace(), Spec: Spec{}, ETag: toolkitk8s.ETag(obj)}
+	c := &Connector{Name: obj.GetName(), Namespace: obj.GetNamespace(), Title: display.Title(obj), Tags: display.Tags(obj), Spec: Spec{}, ETag: ETag(obj)}
 	if spec, _, _ := unstructured.NestedMap(obj.Object, "spec"); spec != nil {
 		c.Spec = spec
 	}
@@ -104,6 +110,32 @@ func FromObject(obj *unstructured.Unstructured) *Connector {
 		c.Status = status
 	}
 	return c
+}
+
+// ETag is obj's etag: k8s.ETag over its spec, title and tags.
+func ETag(obj *unstructured.Unstructured) string {
+	return toolkitk8s.ETag(obj, display.Annotations...)
+}
+
+// Display is the title and tags a write sets. A nil field keeps the stored
+// value; a blank title or an empty tag list removes it.
+type Display struct {
+	Title *string
+	Tags  *[]string
+}
+
+// IsZero reports whether d changes nothing.
+func (d Display) IsZero() bool { return d.Title == nil && d.Tags == nil }
+
+// Apply sets d on obj. Tags are checked against those obj holds: a list
+// already past display.MaxTags may be sent back or shortened. A refusal is
+// apperr.ErrInvalid and leaves obj unchanged.
+func (d Display) Apply(obj *unstructured.Unstructured) error {
+	if err := display.SetTags(obj, d.Tags); err != nil {
+		return fmt.Errorf("%w: %w", apperr.ErrInvalid, err)
+	}
+	display.SetTitle(obj, d.Title)
+	return nil
 }
 
 // Headers are a spec's plain headers; a value that is no string is left to

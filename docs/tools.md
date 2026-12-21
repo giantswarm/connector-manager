@@ -93,6 +93,21 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
       "description": "A muster MCPServer spec: type (streamable-http or sse), url, description, toolPrefix, timeout, headers, headersFrom, auth",
       "properties": {},
       "type": "object"
+    },
+    "tags": {
+      "description": "Words UIs filter and group the connector by",
+      "items": {
+        "maxLength": 63,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "maxItems": 50,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "title": {
+      "description": "The name people see in place of name",
+      "type": "string"
     }
   },
   "required": [
@@ -445,9 +460,9 @@ muster disconnects a suspended connector.
 ## `update_connector`
 
 ```text
-Change a connector's spec fields passed, as you; others stay.
+Change the spec fields, title or tags passed, as you; others stay.
 
-A field passed replaces its whole value; "", [] or {} clears it, null removes it (not autoStart). Approval, suspension, restart and a header sent as (hidden) stay. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
+A spec field replaces its whole value; "", [] or {} clears it, null removes it (not autoStart). Approval, suspension, restart and a header sent as (hidden) stay. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
 ```
 
 ```json
@@ -494,11 +509,24 @@ A field passed replaces its whole value; "", [] or {} clears it, null removes it
       "description": "A muster MCPServer spec: type (streamable-http or sse), url, description, toolPrefix, timeout, headers, headersFrom, auth; only the fields passed",
       "properties": {},
       "type": "object"
+    },
+    "tags": {
+      "description": "Words UIs filter and group the connector by; replaces the stored list, [] removes it, left out keeps it",
+      "items": {
+        "maxLength": 63,
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "type": "string"
+      },
+      "type": "array",
+      "uniqueItems": true
+    },
+    "title": {
+      "description": "The name people see in place of name; \"\" removes it, left out keeps it",
+      "type": "string"
     }
   },
   "required": [
-    "name",
-    "spec"
+    "name"
   ],
   "type": "object"
 }

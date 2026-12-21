@@ -140,6 +140,16 @@ components:
         status:
           additionalProperties: {}
           type: object
+        tags:
+          description: The words UIs filter and group the connector by; left out when none is set
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        title:
+          description: The name people see in place of name; left out when none is set
+          type: string
       required:
         - name
         - namespace
@@ -214,6 +224,18 @@ components:
           additionalProperties: true
           description: "A muster MCPServer spec (muster's API types; the API server's CRD and admission policies validate it). Connector kinds: no authentication; per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from a Secret: an API-key header (`headersFrom`), an OAuth client (`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference with a Secret name uses that Secret; muster's admission decides which you may name. A `headersFrom` entry or an authorization server `clientCredentialsSecretRef` without a name asks for a new key, one per request: a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, `tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` (the body's own `preset` or `approval` on a create) and `restartRequestedAt` are refused here."
           type: object
+        tags:
+          description: "Words UIs filter and group the connector by: lowercase letters and digits joined by single hyphens, unique"
+          items:
+            maxLength: 63
+            pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+            type: string
+          maxItems: 50
+          type: array
+          uniqueItems: true
+        title:
+          description: The name people see in place of name
+          type: string
       required:
         - name
         - spec
@@ -393,8 +415,17 @@ components:
           additionalProperties: true
           description: "A muster MCPServer spec (muster's API types; the API server's CRD and admission policies validate it). Connector kinds: no authentication; per-person OAuth sign-in (`auth.type: oauth`); a key muster sends from a Secret: an API-key header (`headersFrom`), an OAuth client (`auth.authorizationServer.clientCredentialsSecretRef`) or token exchange (`auth.tokenExchange.clientCredentialsSecretRef`). A reference with a Secret name uses that Secret; muster's admission decides which you may name. A `headersFrom` entry or an authorization server `clientCredentialsSecretRef` without a name asks for a new key, one per request: a person enters its value on credential-api's page (`202`), and the repeated request writes the connector naming the new Secret, `tenant-credential-connector-<name>-` and five generated characters. Only the Secret's name may be left out: `valueFrom.key` stays required, and a missing `clientIdKey` and `clientSecretKey` read muster's defaults, `client-id` and `client-secret`. A credential in a plain `headers` value is refused. `approval` (the body's own `preset` or `approval` on a create) and `restartRequestedAt` are refused here."
           type: object
-      required:
-        - spec
+        tags:
+          description: "Words UIs filter and group the connector by: lowercase letters and digits joined by single hyphens, unique; replaces the stored list, `[]` removes it, left out keeps it"
+          items:
+            maxLength: 63
+            pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+            type: string
+          type: array
+          uniqueItems: true
+        title:
+          description: The name people see in place of name; "" removes it, left out keeps it
+          type: string
       type: object
     WriteFields:
       additionalProperties: false
@@ -599,7 +630,7 @@ paths:
       summary: Get one connector
       x-mcp-tool: get_connector
     patch:
-      description: "Only the fields of `spec` that the body sends change; a field left out keeps its stored value. A field sent replaces its whole value, an object or a list too; `\"\"`, `[]` or `{}` clears it, and `null` removes it (JSON Merge Patch, RFC 7396). A null `autoStart` counts as left out, as on create, and keeps its stored value (`true` when none is stored). The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. Other approval settings, or `null` for one of these fields, are refused: `PUT /api/v1/connectors/{name}/approval` changes the approval settings. An `If-Match` header with the connector's entity tag (`getConnector`'s `ETag`) refuses the write with `412 precondition_failed` when the connector has changed since it was read."
+      description: "The body sends `spec`, `title` or `tags`; what it leaves out keeps its stored value. `title: \"\"` and `tags: []` remove them. Only the fields of `spec` that the body sends change; a field left out keeps its stored value. A field sent replaces its whole value, an object or a list too; `\"\"`, `[]` or `{}` clears it, and `null` removes it (JSON Merge Patch, RFC 7396). A null `autoStart` counts as left out, as on create, and keeps its stored value (`true` when none is stored). The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. Other approval settings, or `null` for one of these fields, are refused: `PUT /api/v1/connectors/{name}/approval` changes the approval settings. An `If-Match` header with the connector's entity tag (`getConnector`'s `ETag`) refuses the write with `412 precondition_failed` when the connector has changed since it was read."
       operationId: updateConnector
       parameters:
         - description: The connector's name (the MCPServer)
@@ -640,7 +671,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
           description: Error
-      summary: Change the spec fields sent
+      summary: Change the spec fields, title or tags sent
       x-mcp-tool: update_connector
   /api/v1/connectors/{name}/approval:
     put:

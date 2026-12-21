@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	"github.com/giantswarm/mcp-toolkit/k8s/display"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
 	policymcpgo "github.com/giantswarm/mcp-toolkit/toolpolicy/mcpgo"
@@ -57,6 +58,8 @@ const (
 	argApproval     = "approval"
 	argTools        = "tools"
 	argETag         = "etag"
+	argTitle        = "title"
+	argTags         = "tags"
 	argIfMatch      = "ifMatch"
 )
 
@@ -119,6 +122,50 @@ func ownerArgs() mcp.ToolOption {
 		mcp.WithString(argOrganization, mcp.Description("The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"))(t)
 		mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace, shared with every person, in place of its own (default false)"))(t)
 	}
+}
+
+// displayArgs are title and tags. A create takes at most display.MaxTags
+// tags; an update may send back or shorten a stored list past the limit, so
+// its schema leaves maxItems out.
+func displayArgs(update bool) mcp.ToolOption {
+	title, tags := "The name people see in place of name", "Words UIs filter and group the connector by"
+	items := []mcp.PropertyOption{mcp.Description(tags), mcp.UniqueItems(true), mcp.WithStringItems(mcp.Pattern(display.TagPattern), mcp.MaxLength(display.MaxTagLength))}
+	if update {
+		title += `; "" removes it, left out keeps it`
+		items[0] = mcp.Description(tags + "; replaces the stored list, [] removes it, left out keeps it")
+	} else {
+		items = append(items, mcp.MaxItems(display.MaxTags))
+	}
+	return func(t *mcp.Tool) {
+		mcp.WithString(argTitle, mcp.Description(title))(t)
+		mcp.WithArray(argTags, items...)(t)
+	}
+}
+
+// displayOf reads title and tags: a nil field was left out.
+func displayOf(req mcp.CallToolRequest) (d connector.Display, err error) {
+	args := req.GetArguments()
+	if v, ok := args[argTitle]; ok {
+		title, ok := v.(string)
+		if !ok {
+			return d, fmt.Errorf("%w: %s must be a string", apperr.ErrInvalid, argTitle)
+		}
+		d.Title = &title
+	}
+	if v, ok := args[argTags]; ok {
+		list, ok := v.([]any)
+		if !ok {
+			return d, fmt.Errorf("%w: %s must be a list of strings", apperr.ErrInvalid, argTags)
+		}
+		tags := make([]string, len(list))
+		for i, item := range list {
+			if tags[i], ok = item.(string); !ok {
+				return d, fmt.Errorf("%w: %s must be a list of strings", apperr.ErrInvalid, argTags)
+			}
+		}
+		d.Tags = &tags
+	}
+	return d, nil
 }
 
 func nameArg() mcp.ToolOption {
@@ -217,6 +264,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			"Needs preset or approval. spec.autoStart is true when left out; false waits for restart_connector. "+specKinds),
 		nameArg(), ownerArgs(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		displayArgs(false),
 		approvalArgs("A preset: "+presets()+"; a new connector lists no tools, so only its rule is written"),
 		requestIDArg(),
 		writeArgs(commit),
@@ -224,11 +272,12 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 	), t.credentials.run(t.create))
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
-		tooldescmcpgo.Describe("Change a connector's spec fields passed, as you; others stay.",
-			"A field passed replaces its whole value; \"\", [] or {} clears it, null removes it (not autoStart). "+
+		tooldescmcpgo.Describe("Change the spec fields, title or tags passed, as you; others stay.",
+			"A spec field replaces its whole value; \"\", [] or {} clears it, null removes it (not autoStart). "+
 				"Approval, suspension, restart and a header sent as (hidden) stay. "+specKinds),
 		nameArg(), ownerArgs(),
-		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
+		mcp.WithObject(argSpec, mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
+		displayArgs(true),
 		etagArgs(),
 		requestIDArg(),
 		writeArgs(commit),
@@ -312,19 +361,33 @@ func (t *tools) create(ctx context.Context, req mcp.CallToolRequest) (*service.R
 	if err != nil {
 		return nil, err
 	}
+	d, err := displayOf(req)
+	if err != nil {
+		return nil, err
+	}
 	args := req.GetArguments()
-	return t.svc.Create(ctx, w, spec, connector.ApprovalArgs{Preset: args[argPreset], Approval: args[argApproval]})
+	return t.svc.Create(ctx, w, spec, d, connector.ApprovalArgs{Preset: args[argPreset], Approval: args[argApproval]})
 }
 
 func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
-	w, spec, err := writeWithSpec(req)
+	w, err := writeOf(req)
+	if err != nil {
+		return nil, err
+	}
+	var spec connector.Spec
+	if v, ok := req.GetArguments()[argSpec]; ok {
+		if spec, ok = v.(map[string]any); !ok {
+			return nil, fmt.Errorf("%w: spec must be a JSON object (a muster MCPServer spec)", apperr.ErrInvalid)
+		}
+	}
+	d, err := displayOf(req)
 	if err != nil {
 		return nil, err
 	}
 	if err = etagOf(req, &w); err != nil {
 		return nil, err
 	}
-	return t.svc.Update(ctx, w, spec)
+	return t.svc.Update(ctx, w, spec, d)
 }
 
 func (t *tools) replaceCredential(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
