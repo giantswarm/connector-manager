@@ -182,7 +182,7 @@ Header values are hidden; update_connector keeps a header sent back as (hidden).
 ```text
 List an organization's connectors, or the platform's Public connectors, with their configuration and muster's status.
 
-Header values are hidden. managedInGit names the Flux Kustomization of a connector managed in git. A connector's permissions: updateConnector (update, suspend, restart, set approval) and deleteConnector, each a Kubernetes access review as you; left out when not known. A hint: the write still checks as you. permissions.createConnectors: where create_connector puts a new one of this owner.
+Header values are hidden. kustomization names the Flux Kustomization (namespace/name) that applies a connector from git. A connector's permissions: updateConnector (update, suspend, restart, set approval) and deleteConnector, each a Kubernetes access review as you; left out when not known. A hint: the write still checks as you. permissions.createConnectors: where create_connector puts a new one of this owner.
 ```
 
 ```json

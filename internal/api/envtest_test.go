@@ -549,7 +549,7 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.NotContains(t, text, "mode apply", "mode apply refuses it too")
 		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
 
-		assert.Empty(t, h.managedInGit("pending"))
+		assert.Empty(t, h.kustomization("pending"))
 	})
 
 	t.Run("a connector or a namespace that a Kustomization applies from a source that is not git is refused in both modes, naming that source", func(t *testing.T) {
@@ -605,7 +605,7 @@ func TestEnvtestConnectors(t *testing.T) {
 	t.Run("labels of a Kustomization that applies to another cluster, that does not list the connector or that is gone neither block a live edit nor choose the commit target", func(t *testing.T) {
 		for _, name := range []string{"remote-listed", "unlisted", "orphan"} {
 			t.Run(name, func(t *testing.T) {
-				assert.Empty(t, h.managedInGit(name))
+				assert.Empty(t, h.kustomization(name))
 				text, isErr := h.tool("editor", ToolSuspendConnector, map[string]any{"name": name, "mode": service.ModeCommit, "dryRun": true})
 				require.False(t, isErr, text)
 				var res service.Result
@@ -1617,11 +1617,11 @@ func (h *harness) get(ns, name string) *unstructured.Unstructured {
 	return obj
 }
 
-// managedInGit is get_connector's managedInGit of a connector in muster's
+// kustomization is get_connector's kustomization of a connector in muster's
 // namespace, read by the editor.
-func (h *harness) managedInGit(name string) string {
+func (h *harness) kustomization(name string) string {
 	h.t.Helper()
-	return h.connector(name).ManagedInGit
+	return h.connector(name).Kustomization
 }
 
 func (h *harness) assertAbsent(ns, name string) {

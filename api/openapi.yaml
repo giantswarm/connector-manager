@@ -125,7 +125,7 @@ components:
             - "null"
         etag:
           type: string
-        managedInGit:
+        kustomization:
           type: string
         name:
           type: string
@@ -133,7 +133,7 @@ components:
           type: string
         permissions:
           $ref: "#/components/schemas/Permissions"
-          description: "What you may do with the connector, on get and list. Each is the answer of one Kubernetes access review asked as you, for the write's own verb on the connector: false when it is denied, left out when the review failed (not known). A hint only: the write also needs get on the connector (for a Public connector, on its name in both places), and every write is still checked as you, admission included"
+          description: "What you may do with the connector, on get and list. Each is the answer of one Kubernetes access review asked as you, for the write's own verb on the connector: false when it is denied, left out when the review failed (not known). A hint only: the write also needs get on the connector (for a Public connector, on its name in both locations), and every write is still checked as you, admission included"
         spec:
           additionalProperties: {}
           type: object
@@ -157,7 +157,7 @@ components:
             - "null"
         permissions:
           $ref: "#/components/schemas/ListPermissions"
-          description: What you may do in the place this list names
+          description: What you may do in the location this list names
       required:
         - connectors
         - permissions
@@ -416,7 +416,7 @@ info:
   description: |-
     Connector management for the Giant Swarm Agent Platform. A connector is a muster `MCPServer`; connector-manager creates, changes, suspends, restarts and deletes it as the person who calls, with the person's own ID token at the Kubernetes API, so the person's RBAC and the cluster's admission policies decide. connector-manager's own identity reads Organizations, namespaces and Flux objects only; it never reads, creates or deletes a Secret.
 
-    Every route takes `organization` and `public`. `organization` names an organization: its connectors, in the namespace its Organization reports, or with `public` in its public namespace. An organization you are not authorized for (you may not list connectors in that namespace, nor update its Organization) answers `404 not_found`, as one that does not exist does. Without `organization` a route acts on the platform's Public connectors: a new one goes to the Platform public namespace once the installation's Change-over is on, else to muster's namespace, and one that forwards the person's identity always to muster's namespace; an existing one is found where it is. `public` without `organization` is refused, and so is `namespace`. Results carry the connector's `namespace`. An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, whether or not the connector exists. Each connector that `getConnector` and `listConnectors` answer carries `permissions` (`updateConnector`, `deleteConnector`), and a list carries `permissions.createConnectors` for the place it names: each is the answer of one Kubernetes access review asked as you, for the write's own verb, `false` when it is denied and left out when the review failed (not known). They are a hint: a write also needs `get` on the connector, and for a Public connector `get` on its name in both places, and every write is still checked as you, admission included. A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: no route shows or changes it.
+    Every route takes `organization` and `public`. `organization` names an organization: its connectors, in the namespace its Organization reports, or with `public` in its public namespace. An organization you are not authorized for (you may not list connectors in that namespace, nor update its Organization) answers `404 not_found`, as one that does not exist does. Without `organization` a route acts on the platform's Public connectors: a new one goes to the Platform public namespace once the installation's Change-over is on, else to muster's namespace, and one that forwards the person's identity always to muster's namespace; an existing one is found where it is. `public` without `organization` is refused, and so is `namespace`. Results carry the connector's `namespace`. An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, whether or not the connector exists. Each connector that `getConnector` and `listConnectors` answer carries `permissions` (`updateConnector`, `deleteConnector`), and a list carries `permissions.createConnectors` for the location it names: each is the answer of one Kubernetes access review asked as you, for the write's own verb, `false` when it is denied and left out when the review failed (not known). They are a hint: a write also needs `get` on the connector, and for a Public connector `get` on its name in both locations, and every write is still checked as you, admission included. A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: no route shows or changes it.
 
     Every write takes `dryRun` and `mode`:
     - `apply` (default) writes live, as you. A connector managed in git (a Flux Kustomization that applies to this cluster, with no `spec.kubeConfig`, and whose inventory lists it) answers `409 gitops_owned`, pointing at mode commit. Labels of a Kustomization that has recorded no inventory yet also answer `409 gitops_owned`: call again once Flux applied it. A connector that Flux applies from a source that gives no commit target (one that is not git, or a GitRepository that follows no branch) answers `409 gitops_owned`, naming the cause.
@@ -431,7 +431,7 @@ openapi: 3.1.0
 paths:
   /api/v1/connectors:
     get:
-      description: "Header values are hidden. Without `organization`: the Public connectors of each place you may list them in."
+      description: "Header values are hidden. Without `organization`: the Public connectors of each location you may list them in."
       operationId: listConnectors
       parameters:
         - description: "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"

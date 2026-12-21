@@ -191,6 +191,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		policymcpgo.New(t.policy),
 		brandmcpgo.WithGiantSwarmIcon(),
 		mcpserver.WithToolCapabilities(false),
+		mcpserver.WithOutputSchemaValidation(),
 		mcpserver.WithInstructions("Create, change, suspend, restart and remove the connectors muster serves (muster MCPServers), as you: your Kubernetes permissions decide. "+
 			"Name an organization (organization, and public for its public namespace) for its connectors, or leave both out for the platform's Public connectors. "+
 			"A connector managed in git is changed with mode commit, which opens a pull request as you. "+
@@ -199,10 +200,11 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 
 	s.AddTool(mcp.NewTool(ToolListConnectors,
 		tooldescmcpgo.Describe("List an organization's connectors, or the platform's Public connectors, with their configuration and muster's status.",
-			"Header values are hidden. managedInGit names the Flux Kustomization of a connector managed in git. "+permissionsDescription+
+			"Header values are hidden. kustomization names the Flux Kustomization (namespace/name) that applies a connector from git. "+permissionsDescription+
 				" permissions.createConnectors: where create_connector puts a new one of this owner."),
 		ownerArgs(),
 		readOnly(),
+		mcp.WithOutputSchema[service.Listing](),
 	), t.list)
 
 	s.AddTool(mcp.NewTool(ToolGetConnector,
@@ -210,6 +212,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			"Header values are hidden; update_connector keeps a header sent back as (hidden). "+permissionsDescription),
 		nameArg(), ownerArgs(),
 		readOnly(),
+		mcp.WithOutputSchema[connector.Connector](),
 	), t.get)
 
 	s.AddTool(mcp.NewTool(ToolCreateConnector,
@@ -221,6 +224,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		requestIDArg(),
 		writeArgs(commit),
 		write(false, false),
+		writeOutput(),
 	), t.credentials.run(t.create))
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
@@ -233,13 +237,14 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		requestIDArg(),
 		writeArgs(commit),
 		write(true, true),
+		writeOutput(),
 	), t.credentials.run(t.update))
 
 	s.AddTool(mcp.NewTool(ToolReplaceCredential,
 		tooldescmcpgo.Describe("Replace an existing shared connector credential.",
 			"Name the Secret in name. Enter the replacement through credential-api. In commit mode the pull request changes the encrypted Secret only."),
 		mcp.WithString(argName, mcp.Required(), mcp.Description("Existing connector credential Secret name")),
-		ownerArgs(), requestIDArg(), writeArgs(commit), write(true, true),
+		ownerArgs(), requestIDArg(), writeArgs(commit), write(true, true), writeOutput(),
 	), t.credentials.run(t.replaceCredential))
 
 	s.AddTool(mcp.NewTool(ToolSetConnectorApproval,
@@ -255,6 +260,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		etagArgs(),
 		writeArgs(commit),
 		write(true, true),
+		writeOutput(),
 	), t.setApproval)
 
 	s.AddTool(mcp.NewTool(ToolDeleteConnector,
@@ -262,6 +268,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		nameArg(), ownerArgs(),
 		writeArgs(commit),
 		write(true, true),
+		writeOutput(),
 	), t.deleteConnector)
 
 	s.AddTool(mcp.NewTool(ToolSuspendConnector,
@@ -271,6 +278,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		mcp.WithBoolean(argSuspended, mcp.DefaultBool(true), mcp.Description("true (default) suspends, false resumes")),
 		writeArgs(commit),
 		write(true, true),
+		writeOutput(),
 	), t.suspend)
 
 	s.AddTool(mcp.NewTool(ToolRestartConnector,
@@ -278,6 +286,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 		nameArg(), ownerArgs(),
 		writeArgs(commit),
 		write(false, false),
+		writeOutput(),
 	), t.restart)
 
 	return s
@@ -456,12 +465,20 @@ func writeResult(res *service.Result, err error) (*mcp.CallToolResult, error) {
 	return jsonResult(res)
 }
 
+// writeOutput declares a write's answer, service.Result, as the tool's
+// output schema.
+func writeOutput() mcp.ToolOption {
+	return mcp.WithOutputSchema[service.Result]()
+}
+
+// jsonResult answers v as structured content, with the same JSON as a text
+// block for clients that read only text.
 func jsonResult(v any) (*mcp.CallToolResult, error) {
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return mcp.NewToolResultError("encode result failed"), nil
 	}
-	return mcp.NewToolResultText(string(data)), nil
+	return mcp.NewToolResultStructured(v, string(data)), nil
 }
 
 // errResult answers "<code>: <message>". A missing provider App grant also

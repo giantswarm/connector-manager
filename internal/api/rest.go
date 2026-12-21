@@ -64,7 +64,7 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	})
 
 	huma.Register(api, operation(http.MethodGet, "listConnectors", ToolListConnectors, "/connectors",
-		"List an organization's connectors, or the platform's Public connectors", "Header values are hidden. Without `organization`: the Public connectors of each place you may list them in."), h.list)
+		"List an organization's connectors, or the platform's Public connectors", "Header values are hidden. Without `organization`: the Public connectors of each location you may list them in."), h.list)
 	huma.Register(api, writeOperation(api, http.MethodPost, "createConnector", ToolCreateConnector, "/connectors", http.StatusCreated,
 		"Create a connector", "The body needs `preset` or `approval`, the connector's approval settings: a new connector lists no tools yet, so a preset writes its `rule` only. "+
 			"A spec that leaves out `autoStart` (or sets it to null) is written with `autoStart: true`: muster connects the connector at once. "+
@@ -343,7 +343,7 @@ type restartInput struct {
 type connectorsOutput struct {
 	Body struct {
 		Connectors  []connector.Connector   `json:"connectors" doc:"The connectors, header values hidden, each with its permissions"`
-		Permissions service.ListPermissions `json:"permissions" doc:"What you may do in the place this list names"`
+		Permissions service.ListPermissions `json:"permissions" doc:"What you may do in the location this list names"`
 	}
 }
 
@@ -513,8 +513,8 @@ const apiDescription = "Connector management for the Giant Swarm Agent Platform.
 	"An organization namespace muster does not serve (its `mcpServerNamespaceSelector`) answers `422 namespace_not_served`. " +
 	"Your permission on the connectors is checked as you: without it a call answers `403 forbidden`, naming the verbs and the namespace, " +
 	"whether or not the connector exists. Each connector that `getConnector` and `listConnectors` answer carries `permissions` (`updateConnector`, `deleteConnector`), " +
-	"and a list carries `permissions.createConnectors` for the place it names: each is the answer of one Kubernetes access review asked as you, for the write's own verb, " +
-	"`false` when it is denied and left out when the review failed (not known). They are a hint: a write also needs `get` on the connector, and for a Public connector `get` on its name in both places, " +
+	"and a list carries `permissions.createConnectors` for the location it names: each is the answer of one Kubernetes access review asked as you, for the write's own verb, " +
+	"`false` when it is denied and left out when the review failed (not known). They are a hint: a write also needs `get` on the connector, and for a Public connector `get` on its name in both locations, " +
 	"and every write is still checked as you, admission included. " +
 	"A Platform server (an `MCPServer` with the label `agent-platform.giantswarm.io/tool-group`) is not a connector: " +
 	"no route shows or changes it.\n\n" +

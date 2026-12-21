@@ -75,6 +75,12 @@ func TestToolAnnotations(t *testing.T) {
 	}
 }
 
+// TestToolConventions holds the tools to the MCP specification's tool rules
+// and mcp-toolkit's conventions, an output schema on every tool among them.
+func TestToolConventions(t *testing.T) {
+	require.NoError(t, tooldescmcpgo.CheckServerConventions(docsServer(), tooldesc.Conventions{}))
+}
+
 // TestStaleWriteArguments: update_connector and set_connector_approval take
 // etag and, for one more release, ifMatch, both optional; ifMatch's
 // description names etag as its replacement.
