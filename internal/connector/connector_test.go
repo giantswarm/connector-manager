@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+
 	"github.com/giantswarm/connector-manager/internal/apperr"
 )
 
@@ -174,4 +176,59 @@ func TestMergeChangesOnlyTheFieldsSent(t *testing.T) {
 			assert.ElementsMatch(t, row.kept, kept, "the headers whose stored values stay")
 		})
 	}
+}
+
+func TestFromObjectReadsDisplayNameAndTags(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{"url": "https://docs.example.com/mcp"})
+	obj.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: "Docs", toolkitk8s.TagsAnnotation: "docs,Product,docs"})
+	c := FromObject(obj)
+	assert.Equal(t, "Docs", c.DisplayName)
+	assert.Equal(t, []string{"docs", "product"}, c.Tags)
+}
+
+func TestETagChangesWithDisplayNameAndTags(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{})
+	untitled := ETag(obj)
+	require.NoError(t, Metadata{DisplayName: new("Docs")}.Apply(obj))
+	titled := ETag(obj)
+	assert.NotEqual(t, untitled, titled)
+	require.NoError(t, Metadata{Tags: &[]string{"docs"}}.Apply(obj))
+	assert.NotEqual(t, titled, ETag(obj))
+}
+
+func TestETagIgnoresAnnotationSpellingPeopleDoNotSee(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{})
+	obj.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: "Docs", toolkitk8s.TagsAnnotation: "docs,ops"})
+	read := ETag(obj)
+	obj.SetAnnotations(map[string]string{toolkitk8s.DisplayNameAnnotation: " Docs ", toolkitk8s.TagsAnnotation: "docs, Ops", "unrelated": "x"})
+	assert.Equal(t, read, ETag(obj))
+}
+
+func TestETagOfAConnectorWithoutDisplayNameOrTagsIsToolkitsPlainETag(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{})
+	obj.SetUID("uid-1")
+	assert.Equal(t, toolkitk8s.ETag(obj), ETag(obj))
+}
+
+func TestMetadataApply(t *testing.T) {
+	obj := Object("agent-platform", "docs", Spec{})
+	require.NoError(t, Metadata{DisplayName: new(" Docs "), Tags: &[]string{"docs"}}.Apply(obj))
+	assert.Equal(t, map[string]string{toolkitk8s.DisplayNameAnnotation: "Docs", toolkitk8s.TagsAnnotation: "docs"}, obj.GetAnnotations())
+
+	require.NoError(t, Metadata{}.Apply(obj))
+	assert.Equal(t, map[string]string{toolkitk8s.DisplayNameAnnotation: "Docs", toolkitk8s.TagsAnnotation: "docs"}, obj.GetAnnotations(), "nil fields keep")
+
+	err := Metadata{DisplayName: new("Other"), Tags: &[]string{"Docs"}}.Apply(obj)
+	require.ErrorIs(t, err, apperr.ErrInvalid)
+	require.ErrorIs(t, err, toolkitk8s.ErrInvalidTags)
+	assert.Equal(t, "Docs", toolkitk8s.DisplayName(obj), "a refusal changes nothing")
+
+	require.NoError(t, Metadata{DisplayName: new(""), Tags: &[]string{}}.Apply(obj))
+	assert.Empty(t, obj.GetAnnotations())
+}
+
+func TestMetadataIsZero(t *testing.T) {
+	assert.True(t, Metadata{}.IsZero())
+	assert.False(t, Metadata{DisplayName: new("")}.IsZero())
+	assert.False(t, Metadata{Tags: &[]string{}}.IsZero())
 }
