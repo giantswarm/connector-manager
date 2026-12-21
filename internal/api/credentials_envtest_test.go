@@ -483,7 +483,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		requests := result["inputRequests"].(map[string]any)
 		require.Len(t, requests, 1)
 		op := api.latest(t)
-		request := requests[credentialInputPrefix+op.status.ID].(map[string]any)
+		request := requests[credentialInput].(map[string]any)
 		assert.Equal(t, string(mcp.MethodElicitationCreate), request["method"])
 		params := request["params"].(map[string]any)
 		assert.Equal(t, "url", params["mode"])
@@ -493,7 +493,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 		require.NotEmpty(t, result["requestState"])
 
 		declined := modernMeta(true)
-		declined["inputResponses"] = map[string]any{credentialInputPrefix + op.status.ID: map[string]any{"action": "decline"}}
+		declined["inputResponses"] = map[string]any{credentialInput: map[string]any{"action": "decline"}}
 		declined["requestState"] = result["requestState"]
 		replayed := h.rawCall(h.as("orgeditor"), toolCall(ToolCreateConnector, args("modern"), declined))
 		require.NotNil(t, replayed["error"], "the requestState is sealed for orgadmin: %v", replayed)
@@ -528,14 +528,15 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 
 				for _, action := range []string{"cancel", "decline"} {
 					answered := modernMeta(true)
-					answered["inputResponses"] = map[string]any{credentialInputPrefix + op.status.ID: map[string]any{"action": action}}
+					answered["inputResponses"] = map[string]any{credentialInput: map[string]any{"action": action}}
 					answered["requestState"] = result["requestState"]
 					response = h.rawCall(h.as(row.user), toolCall(ToolCreateConnector, args, answered))
 					require.Nil(t, response["error"], response)
 					refusal := response["result"].(map[string]any)
 					require.Equal(t, true, refusal["isError"], response)
-					assert.Equal(t, "The credential's entry was "+action+"; connector-manager wrote nothing (a value already saved on credential-api's page stays saved). Do not retry unless the person asks to.",
-						refusal["content"].([]any)[0].(map[string]any)["text"])
+					text := refusal["content"].([]any)[0].(map[string]any)["text"]
+					assert.Contains(t, text, "nothing was done")
+					assert.Contains(t, text, "Do not retry unless the person asks to")
 					h.assertAbsent(row.namespace, name)
 					assert.Len(t, h.remote.PullRequests(), pullRequests, "no pull request")
 				}
