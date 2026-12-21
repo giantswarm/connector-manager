@@ -26,7 +26,6 @@ import (
 
 	"github.com/giantswarm/mcp-oauth/handler"
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
-	"github.com/giantswarm/mcp-toolkit/k8s/display"
 	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -275,7 +274,7 @@ func (s *Service) view(ctx context.Context, obj *unstructured.Unstructured) (*co
 // Create creates a connector with the approval settings the caller sent: a
 // preset expands from no tools, so only its rule is written. A spec that
 // leaves out autoStart gets true.
-func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec, d connector.Display, approvalArgs connector.ApprovalArgs) (res *Result, err error) {
+func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec, m connector.Metadata, approvalArgs connector.ApprovalArgs) (res *Result, err error) {
 	defer func() { s.audit(ctx, "create_connector", w, err) }()
 	if w, err = s.prepare(w); err != nil {
 		return nil, err
@@ -313,7 +312,7 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec, d co
 	if err != nil {
 		return nil, err
 	}
-	if err := d.Apply(obj); err != nil {
+	if err := m.Apply(obj); err != nil {
 		return nil, err
 	}
 	request := gitops.Request{Namespace: w.Namespace, Verb: "create", Tool: "create_connector",
@@ -408,13 +407,13 @@ func withCredential(res *Result, credential *CredentialResult) *Result {
 }
 
 // Update changes the fields of a connector's spec that spec sends
-// (connector.Merge), and its title and tags as d sends them: a field left
+// (connector.Merge), and its display name and tags as m sends them: a field left
 // out keeps its stored value; the approval settings, the suspension and the
 // restart request keep theirs. A nil spec leaves the spec as stored.
-func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec, d connector.Display) (res *Result, err error) {
+func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec, m connector.Metadata) (res *Result, err error) {
 	defer func() { s.audit(ctx, "update_connector", w, err) }()
-	if spec == nil && d.IsZero() {
-		return nil, fmt.Errorf("%w: send spec, title or tags", apperr.ErrInvalid)
+	if spec == nil && m.IsZero() {
+		return nil, fmt.Errorf("%w: send spec, displayName or tags", apperr.ErrInvalid)
 	}
 	return s.modify(ctx, &w, "update_connector", "update", "Update", func(stored *unstructured.Unstructured) (*unstructured.Unstructured, []string, error) {
 		out, kept := stored.DeepCopy(), storedHeaders(stored)
@@ -424,7 +423,7 @@ func (s *Service) Update(ctx context.Context, w Write, spec connector.Spec, d co
 				return nil, nil, err
 			}
 		}
-		return out, kept, d.Apply(out)
+		return out, kept, m.Apply(out)
 	})
 }
 
@@ -773,12 +772,12 @@ func (s *Service) audit(ctx context.Context, tool string, w Write, err error) {
 func checkETag(w Write, stored *unstructured.Unstructured) error {
 	const changed = "connector %s/%s has changed since you read it (%s is not its etag now): read it again with get_connector and make your change on what it holds now"
 	if w.ETag != "" {
-		if err := toolkitk8s.CheckETag(connector.GVR.GroupResource(), w.Name, stored, w.ETag, display.Annotations...); err != nil {
+		if err := toolkitk8s.CheckETagValue(connector.GVR.GroupResource(), w.Name, connector.ETag(stored), w.ETag); err != nil {
 			return fmt.Errorf("%w: "+changed, apperr.ErrConflict, w.Namespace, w.Name, "etag")
 		}
 		return nil
 	}
-	if err := toolkitk8s.CheckETag(connector.GVR.GroupResource(), w.Name, stored, w.IfMatch, display.Annotations...); err != nil {
+	if err := toolkitk8s.CheckETagValue(connector.GVR.GroupResource(), w.Name, connector.ETag(stored), w.IfMatch); err != nil {
 		return fmt.Errorf("%w: "+changed, apperr.ErrPreconditionFailed, w.Namespace, w.Name, "ifMatch")
 	}
 	return nil

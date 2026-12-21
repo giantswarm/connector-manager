@@ -151,7 +151,7 @@ muster connects the new connector at once; the CRD's own default, `false`, would
 unserved until `restart_connector`. An explicit `false` stays.
 
 `update_connector` (REST `PATCH /api/v1/connectors/{name}`) changes only the spec fields it sends
-(and the [title and tags](#title-and-tags) it sends);
+(and the [display name and tags](#display-name-and-tags) it sends);
 a field it leaves out keeps its stored value, so two writers that change different fields do not
 erase each other's change. The rules follow agent-manager's `update_agent` where it has one, and
 JSON Merge Patch (RFC 7396) where it has none:
@@ -168,21 +168,21 @@ JSON Merge Patch (RFC 7396) where it has none:
 
 `suspend_connector` writes `spec.suspended`, `restart_connector` `spec.restartRequestedAt`.
 
-## Title and tags
+## Display name and tags
 
-A connector's `title` is the name people see in place of its `name`, as MCP's `title` is; its
-`tags` are the words UIs filter and group connectors by, as A2A's `tags` are. They are not in the
-spec: mcp-toolkit's `k8s/display` keeps them in the annotations that the developer portal and muster
-share, `ui.giantswarm.io/display-name` and `ui.giantswarm.io/tags`, and `get_connector` and
-`list_connectors` read them back. `create_connector` and `update_connector` (REST: `title` and
-`tags` in the body) take both:
+A connector's `displayName` is the name people see in place of its `name`, the standard field of
+[AIP-148](https://google.aip.dev/148); its `tags` are the words UIs filter and group connectors by.
+They are not in the spec: mcp-toolkit's `k8s` package keeps them in the annotations that the
+developer portal and muster share, `ui.giantswarm.io/display-name` and `ui.giantswarm.io/tags`, and
+`get_connector` and `list_connectors` read them back. `create_connector` and `update_connector`
+(REST: `displayName` and `tags` in the body) take both:
 
-- A title is trimmed. A tag is lowercase letters and digits joined by single hyphens, at most 63
-  characters, and appears once. A write adds up to 50 tags; a list already past 50, set in git,
-  can be sent back or shortened.
-- On an update, a title or tags left out keep their stored value, `title: ""` and `tags: []`
-  remove them, and anything else replaces them. An update may send them without `spec`, and then
-  leaves the spec as stored.
+- A display name is trimmed. A tag is lowercase letters and digits joined by single hyphens, at
+  most 63 characters, and appears once. A write adds up to 50 tags; a list already past 50, set in
+  git, can be sent back or shortened.
+- On an update, a display name or tags left out keep their stored value; `""`, `[]` or `null`
+  removes them (JSON Merge Patch, RFC 7396), and anything else replaces them. An update may send
+  them without `spec`, and then leaves the spec as stored.
 - In mode commit they go into the file in git with the rest of the object.
 
 ## Approval settings
@@ -219,9 +219,11 @@ answer says that muster must be upgraded first).
 
 `get_connector` and `list_connectors` answer an opaque, weak (`W/`) `etag` for each connector, as
 [AIP-154](https://google.aip.dev/154) describes. mcp-toolkit's `k8s` module builds and checks it
-(`k8s.ETag`, `k8s.CheckETag`) from the connector's uid and generation and its title and tags, which
-do not raise the generation: muster's status updates do not change it, a rename does, and a
-connector deleted and created again under its name gets another. Callers read nothing into it.
+(`k8s.ETag`, `k8s.CheckETagValue`) from the connector's uid and generation and its display name and
+tags as get answers them, which do not raise the generation: muster's status updates do not change
+it, a rename does, and a connector deleted and created again under its name gets another. A
+connector without a display name or tags has the etag of its uid and generation alone. Callers read
+nothing into it.
 
 `update_connector` and `set_connector_approval` take an optional `etag`, the one `get_connector`
 or `list_connectors` answered: when it is not the connector's etag now, the call is refused with

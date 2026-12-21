@@ -51,6 +51,10 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
       },
       "type": "object"
     },
+    "displayName": {
+      "description": "The name people see in place of name",
+      "type": "string"
+    },
     "dryRun": {
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
@@ -104,10 +108,6 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
       "maxItems": 50,
       "type": "array",
       "uniqueItems": true
-    },
-    "title": {
-      "description": "The name people see in place of name",
-      "type": "string"
     }
   },
   "required": [
@@ -460,7 +460,7 @@ muster disconnects a suspended connector.
 ## `update_connector`
 
 ```text
-Change the spec fields, title or tags passed, as you; others stay.
+Change spec fields, displayName or tags sent, as you; others stay.
 
 A spec field replaces its whole value; "", [] or {} clears it, null removes it (not autoStart). Approval, suspension, restart and a header sent as (hidden) stay. Kinds: no auth; per-person OAuth (auth.type oauth), the default; a Secret's key: headersFrom (API key) or auth.authorizationServer.clientCredentialsSecretRef (OAuth client). A reference without a Secret name (keep valueFrom.key) asks a person for a new key on credential-api's page (URL elicitation); repeat the call after the save. Plain header credentials are refused.
 ```
@@ -468,6 +468,10 @@ A spec field replaces its whole value; "", [] or {} clears it, null removes it (
 ```json
 {
   "properties": {
+    "displayName": {
+      "description": "The name people see in place of name; \"\" or null removes it, left out keeps it",
+      "type": "string"
+    },
     "dryRun": {
       "description": "Write nothing: the API server checks the write as you; mode commit shows the pull request",
       "type": "boolean"
@@ -511,7 +515,7 @@ A spec field replaces its whole value; "", [] or {} clears it, null removes it (
       "type": "object"
     },
     "tags": {
-      "description": "Words UIs filter and group the connector by; replaces the stored list, [] removes it, left out keeps it",
+      "description": "Words UIs filter and group the connector by; replaces the stored list, [] or null removes it, left out keeps it",
       "items": {
         "maxLength": 63,
         "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
@@ -519,10 +523,6 @@ A spec field replaces its whole value; "", [] or {} clears it, null removes it (
       },
       "type": "array",
       "uniqueItems": true
-    },
-    "title": {
-      "description": "The name people see in place of name; \"\" removes it, left out keeps it",
-      "type": "string"
     }
   },
   "required": [
