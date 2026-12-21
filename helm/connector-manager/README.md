@@ -27,6 +27,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 | service.type | string | `"ClusterIP"` |  |
 | service.port | int | `8080` | Port of the REST API (the portal, through the gateway) and the health endpoints. |
 | service.mcpPort | int | `8081` | Port of the MCP endpoint, a listener of its own that the network policy opens to muster alone. |
+| mcp | object | `{"allowedHosts":[],"allowedOrigins":[],"path":"/mcp"}` | The MCP endpoint's path, and the hosts and browser origins both listeners accept, rendered into MCP_ALLOWED_HOSTS and MCP_ALLOWED_ORIGINS by helm-mcp-lib. The schema is the library's `mcp` schema at the tag of the helm-mcp-lib version Chart.yaml depends on: keep the two equal. |
 | mcp.path | string | `"/mcp"` | Path of the MCP endpoint. |
 | mcp.allowedHosts | list | `[]` | Host header values both listeners are reached by (MCP_ALLOWED_HOSTS). Empty: only a request on a loopback listener has its Host checked. With any listed, every request's Host must be one of them or a loopback host, the Service names muster and the gateway call included. |
 | mcp.allowedOrigins | list | `[]` | Browser origins both listeners trust for cross-origin requests (MCP_ALLOWED_ORIGINS), each scheme://host[:port]. A request with no Origin header, such as the portal backend's or muster's, is not affected. |
