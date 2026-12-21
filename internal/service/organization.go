@@ -12,7 +12,7 @@ type Owner struct {
 	// namespace its status reports. Empty: the platform's Public connectors.
 	Organization string
 	// Public, with Organization, is the organization's public namespace in
-	// place of its own.
+	// location of its own.
 	Public bool
 }
 

@@ -75,7 +75,7 @@ type Connector struct {
 // write's own verb with the attributes authorize asks it with; nil, and left
 // out of the answer, when its review failed: not known. The write also needs
 // get on the connector, and for a Public connector get on its name in each
-// place, which a hint does not ask: get_connector has checked them, a list
+// location, which a hint does not ask: get_connector has checked them, a list
 // has not.
 type Permissions struct {
 	// UpdateConnector: update on this connector (mcpservers, its namespace

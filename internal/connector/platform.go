@@ -22,7 +22,7 @@ func IsPlatformServer(obj *unstructured.Unstructured) bool {
 // ForwardsIdentity reports whether spec has muster send the person's
 // identity, or one of muster's own, to the server: the fields muster's
 // admission policy (mcpserver-installation-rules) allows in muster's
-// namespace only. A Public connector with any of them is placed there.
+// namespace only. A Public connector with any of them is located there.
 func ForwardsIdentity(spec Spec) bool {
 	if spec["family"] != nil {
 		return true

@@ -18,25 +18,25 @@ import (
 	"github.com/giantswarm/connector-manager/internal/kube"
 )
 
-// The platform's Public connectors have two places: muster's namespace, and,
+// The platform's Public connectors have two locations: muster's namespace, and,
 // once the installation's Change-over is on, the Platform public namespace
 // (Config.PublicNamespace). A new one goes to the Platform public namespace
 // then, and to muster's namespace before; one that forwards the person's
 // identity goes to muster's namespace in both cases. An existing one is
-// found where it is. A name in both places is refused on every call: muster
+// found where it is. A name in both locations is refused on every call: muster
 // serves one server per name.
 
-// publicPlaces are the places of the platform's Public connectors.
-func (s *Service) publicPlaces() []string {
-	places := []string{s.cfg.MusterNamespace}
+// publicLocations are the locations of the platform's Public connectors.
+func (s *Service) publicLocations() []string {
+	locations := []string{s.cfg.MusterNamespace}
 	if s.cfg.PublicNamespace != "" && s.cfg.PublicNamespace != s.cfg.MusterNamespace {
-		places = append(places, s.cfg.PublicNamespace)
+		locations = append(locations, s.cfg.PublicNamespace)
 	}
-	return places
+	return locations
 }
 
-// newPublicPlace is where a new Public connector of spec goes.
-func (s *Service) newPublicPlace(spec connector.Spec) string {
+// newPublicLocation is where a new Public connector of spec goes.
+func (s *Service) newPublicLocation(spec connector.Spec) string {
 	if s.cfg.PublicNamespace == "" || connector.ForwardsIdentity(spec) {
 		return s.cfg.MusterNamespace
 	}
@@ -68,7 +68,7 @@ func (s *Service) ownerNamespace(ctx context.Context, caller *kube.Clients, o Ow
 }
 
 // listNamespaces are the namespaces list_connectors reads for o: the
-// organization's, or the places of the Public connectors the caller may
+// organization's, or the locations of the Public connectors the caller may
 // list connectors in. A caller who may list in none is refused.
 func (s *Service) listNamespaces(ctx context.Context, caller *kube.Clients, o Owner) ([]string, error) {
 	if o.Organization != "" {
@@ -78,9 +78,9 @@ func (s *Service) listNamespaces(ctx context.Context, caller *kube.Clients, o Ow
 		}
 		return []string{namespace}, s.authorize(ctx, caller, namespace, "", "list")
 	}
-	places := s.publicPlaces()
+	locations := s.publicLocations()
 	var readable []string
-	for _, namespace := range places {
+	for _, namespace := range locations {
 		if err := s.authorize(ctx, caller, namespace, "", "list"); err == nil {
 			readable = append(readable, namespace)
 		} else if !isForbidden(err) {
@@ -88,15 +88,15 @@ func (s *Service) listNamespaces(ctx context.Context, caller *kube.Clients, o Ow
 		}
 	}
 	if len(readable) == 0 {
-		return nil, fmt.Errorf("%w: you may not list connectors (mcpservers.%s) in namespace %s", apperr.ErrForbidden, connector.GVR.Group, strings.Join(places, " or "))
+		return nil, fmt.Errorf("%w: you may not list connectors (mcpservers.%s) in namespace %s", apperr.ErrForbidden, connector.GVR.Group, strings.Join(locations, " or "))
 	}
 	return readable, nil
 }
 
 // existing finds the stored connector a call on w acts on, as the caller,
 // and sets w.Namespace to its namespace. The caller must hold get and verbs
-// on connectors there; for a Public connector, get in every place, since a
-// place it may not read would hide the same name there. A Platform server is
+// on connectors there; for a Public connector, get in every location, since a
+// location it may not read would hide the same name there. A Platform server is
 // not a connector.
 func (s *Service) existing(ctx context.Context, caller *kube.Clients, w *Write, verbs ...string) (*unstructured.Unstructured, error) {
 	verbs = append([]string{"get"}, verbs...)
@@ -134,22 +134,22 @@ func (s *Service) existing(ctx context.Context, caller *kube.Clients, w *Write, 
 }
 
 // missingPublic answers a call on a Public connector's name that is in no
-// place: not found when the caller may use verbs in some place, otherwise
-// the refusal of the first place, as for a connector there, so a caller
+// location: not found when the caller may use verbs in some location, otherwise
+// the refusal of the first location, as for a connector there, so a caller
 // without the call's verbs is refused whether or not the name exists.
 func (s *Service) missingPublic(ctx context.Context, caller *kube.Clients, w *Write, verbs ...string) error {
-	places := s.publicPlaces()
-	for _, namespace := range places {
+	locations := s.publicLocations()
+	for _, namespace := range locations {
 		err := s.authorize(ctx, caller, namespace, w.Name, verbs...)
 		if err == nil {
-			return fmt.Errorf("%w: connector %s does not exist in namespace %s", apperr.ErrNotFound, w.Name, strings.Join(places, " or "))
+			return fmt.Errorf("%w: connector %s does not exist in namespace %s", apperr.ErrNotFound, w.Name, strings.Join(locations, " or "))
 		}
 		if !isForbidden(err) {
 			return err
 		}
 	}
-	w.Namespace = places[0]
-	return refusal(places[0], verbs)
+	w.Namespace = locations[0]
+	return refusal(locations[0], verbs)
 }
 
 // notConnector answers a call on a Platform server.
@@ -158,15 +158,15 @@ func notConnector(obj *unstructured.Unstructured) error {
 		apperr.ErrNotFound, obj.GetNamespace(), obj.GetName(), connector.ToolGroupLabel)
 }
 
-// findPublic reads w's name in every place of the Public connectors, as the
+// findPublic reads w's name in every location of the Public connectors, as the
 // caller, who must hold get in each: the objects found, none or one. A
 // refusal names verbs, the verbs of the call, and sets w.Namespace to the
-// place refused. A name in both places is refused, and neither object is
+// location refused. A name in both locations is refused, and neither object is
 // changed.
 func (s *Service) findPublic(ctx context.Context, caller *kube.Clients, w *Write, verbs ...string) ([]*unstructured.Unstructured, error) {
 	name := w.Name
-	places := s.publicPlaces()
-	for _, namespace := range places {
+	locations := s.publicLocations()
+	for _, namespace := range locations {
 		allowed, err := s.allowed(ctx, caller, authorizer.AttributesRecord{
 			Namespace: namespace, Verb: "get", APIGroup: connector.GVR.Group, Resource: connector.GVR.Resource, Name: name, ResourceRequest: true,
 		})
@@ -179,7 +179,7 @@ func (s *Service) findPublic(ctx context.Context, caller *kube.Clients, w *Write
 		}
 	}
 	var found []*unstructured.Unstructured
-	for _, namespace := range places {
+	for _, namespace := range locations {
 		obj, err := caller.Dynamic.Resource(connector.GVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			continue
@@ -197,8 +197,8 @@ func (s *Service) findPublic(ctx context.Context, caller *kube.Clients, w *Write
 }
 
 // newNamespace is where a new connector of w goes, and sets w.Namespace to
-// it: the organization's namespace, or for a Public connector its place by
-// its spec (newPublicPlace), under a name no place uses yet. The caller must
+// it: the organization's namespace, or for a Public connector its location by
+// its spec (newPublicLocation), under a name no location uses yet. The caller must
 // hold create there.
 func (s *Service) newNamespace(ctx context.Context, caller *kube.Clients, w *Write, spec connector.Spec) error {
 	if w.Organization != "" {
@@ -209,7 +209,7 @@ func (s *Service) newNamespace(ctx context.Context, caller *kube.Clients, w *Wri
 		w.Namespace = namespace
 		return s.authorize(ctx, caller, namespace, "", "create")
 	}
-	target := s.newPublicPlace(spec)
+	target := s.newPublicLocation(spec)
 	w.Namespace = target
 	if err := s.authorize(ctx, caller, target, "", "create"); err != nil {
 		return err
