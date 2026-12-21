@@ -68,7 +68,7 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "preset": {
@@ -81,7 +81,7 @@ Needs preset or approval. spec.autoStart is true when left out; false waits for 
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     },
     "requestId": {
@@ -131,11 +131,11 @@ A Secret the connector names stays.
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     }
   },
@@ -162,11 +162,11 @@ Header values are hidden; update_connector keeps a header sent back as (hidden).
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     }
   },
@@ -189,11 +189,11 @@ Header values are hidden. kustomization names the Flux Kustomization (namespace/
 {
   "properties": {
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     }
   },
@@ -230,11 +230,11 @@ Name the Secret in name. Enter the replacement through credential-api. In commit
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     },
     "requestId": {
@@ -275,11 +275,11 @@ Ask muster to reconnect a connector (spec.restartRequestedAt).
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     }
   },
@@ -352,7 +352,7 @@ muster enforces them: Allow runs, Ask asks a person first, Block hides the tool.
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "preset": {
@@ -365,7 +365,7 @@ muster enforces them: Allow runs, Ask asks a person first, Block hides the tool.
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     },
     "tools": {
@@ -422,11 +422,11 @@ muster disconnects a suspended connector.
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     },
     "suspended": {
@@ -478,11 +478,11 @@ A field passed replaces its whole value; "", [] or {} clears it, null removes it
       "type": "string"
     },
     "organization": {
-      "description": "The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors",
+      "description": "The organization's name (its Organization). Omit for the platform. Without it: the platform's Public connectors.",
       "type": "string"
     },
     "public": {
-      "description": "With organization: its public namespace, shared with every person, in place of its own (default false)",
+      "description": "With organization: its public namespace, shared with every person on the installation, in place of its own (default false).",
       "type": "boolean"
     },
     "requestId": {

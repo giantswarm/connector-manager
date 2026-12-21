@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
+
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
@@ -46,18 +48,16 @@ func ToolNames() []string {
 }
 
 const (
-	argOrganization = "organization"
-	argPublic       = "public"
-	argName         = "name"
-	argSpec         = "spec"
-	argDryRun       = "dryRun"
-	argMode         = "mode"
-	argSuspended    = "suspended"
-	argPreset       = "preset"
-	argApproval     = "approval"
-	argTools        = "tools"
-	argETag         = "etag"
-	argIfMatch      = "ifMatch"
+	argName      = "name"
+	argSpec      = "spec"
+	argDryRun    = "dryRun"
+	argMode      = "mode"
+	argSuspended = "suspended"
+	argPreset    = "preset"
+	argApproval  = "approval"
+	argTools     = "tools"
+	argETag      = "etag"
+	argIfMatch   = "ifMatch"
 )
 
 // specDescription is the spec argument's description.
@@ -116,8 +116,8 @@ const argNamespace = "namespace"
 // ownerArgs are the organization and public arguments of every tool.
 func ownerArgs() mcp.ToolOption {
 	return func(t *mcp.Tool) {
-		mcp.WithString(argOrganization, mcp.Description("The organization's name: its connectors, in the namespace its Organization reports. Omit for the platform's Public connectors"))(t)
-		mcp.WithBoolean(argPublic, mcp.Description("With organization: its public namespace, shared with every person, in place of its own (default false)"))(t)
+		mcp.WithString(organization.ArgOrganization, mcp.Description(organization.OrganizationDescription+" Without it: the platform's Public connectors."))(t)
+		mcp.WithBoolean(organization.ArgPublic, mcp.Description(organization.PublicDescription))(t)
 	}
 }
 
@@ -405,17 +405,11 @@ func writeOf(req mcp.CallToolRequest) (service.Write, error) {
 
 // ownerOf reads a call's organization and public. A call that sends
 // namespace, which no tool takes any more, is refused.
-func ownerOf(req mcp.CallToolRequest) (service.Owner, error) {
-	var o service.Owner
-	var err error
+func ownerOf(req mcp.CallToolRequest) (organization.Owner, error) {
 	if _, ok := req.GetArguments()[argNamespace]; ok {
-		return o, errNamespaceArgument
+		return organization.Owner{}, errNamespaceArgument
 	}
-	if o.Organization, err = stringArg(req, argOrganization); err != nil {
-		return o, err
-	}
-	o.Public, err = boolArg(req, argPublic, false)
-	return o, err
+	return organization.OwnerFromArguments(req.GetArguments())
 }
 
 // errNamespaceArgument refuses the namespace argument of a client of an

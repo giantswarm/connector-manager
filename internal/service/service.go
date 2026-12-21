@@ -24,6 +24,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
+
 	"github.com/giantswarm/mcp-oauth/handler"
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
@@ -101,7 +103,7 @@ func (s *Service) CommitEnabled() bool { return s.committer != nil }
 // Write identifies one write: the connector, how it lands and whether it is
 // only checked.
 type Write struct {
-	Owner
+	organization.Owner
 	// Namespace is where the write acts: the service sets it from Owner.
 	Namespace string
 	Name      string
@@ -168,8 +170,8 @@ const reviewConcurrency = 8
 // connectors in each namespace the caller may list them, each with what the
 // caller may do with it, and whether the caller may create one in the namespace
 // the call names. Platform servers are left out.
-func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
-	if err := o.check(); err != nil {
+func (s *Service) List(ctx context.Context, o organization.Owner) (*Listing, error) {
+	if err := o.Validate(); err != nil {
 		return nil, err
 	}
 	caller, err := s.clients.Caller(ctx)
@@ -217,11 +219,11 @@ func (s *Service) List(ctx context.Context, o Owner) (*Listing, error) {
 
 // Get reads one connector of an organization, or one of the platform's
 // Public connectors where it is, with what the caller may do with it.
-func (s *Service) Get(ctx context.Context, o Owner, name string) (*connector.Connector, error) {
+func (s *Service) Get(ctx context.Context, o organization.Owner, name string) (*connector.Connector, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: name is required", apperr.ErrInvalid)
 	}
-	if err := o.check(); err != nil {
+	if err := o.Validate(); err != nil {
 		return nil, err
 	}
 	caller, err := s.clients.Caller(ctx)
@@ -643,7 +645,7 @@ func (s *Service) prepare(w Write) (Write, error) {
 	if w.Mode == "" {
 		w.Mode = ModeApply
 	}
-	if err := w.check(); err != nil {
+	if err := w.Validate(); err != nil {
 		return w, err
 	}
 	switch {

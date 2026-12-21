@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
+
 	"github.com/giantswarm/mcp-toolkit/tooldesc"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/giantswarm/mcp-toolkit/tooldesc/tooldesctest"
@@ -61,8 +63,8 @@ func TestToolAnnotations(t *testing.T) {
 	require.Len(t, registered, len(ToolNames()))
 	for _, name := range ToolNames() {
 		tool := registered[name].Tool
-		assert.Contains(t, tool.InputSchema.Properties, argOrganization, name)
-		assert.Contains(t, tool.InputSchema.Properties, argPublic, name)
+		assert.Contains(t, tool.InputSchema.Properties, organization.ArgOrganization, name)
+		assert.Contains(t, tool.InputSchema.Properties, organization.ArgPublic, name)
 		assert.NotContains(t, tool.InputSchema.Properties, argNamespace, name)
 		read := slices.Contains(reads, name)
 		assert.Equal(t, mcp.ToBoolPtr(read), tool.Annotations.ReadOnlyHint, name)

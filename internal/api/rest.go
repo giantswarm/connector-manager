@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
+
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/giantswarm/mcp-oauth/handler"
@@ -164,11 +166,11 @@ type OwnerParams struct {
 	Namespace string `query:"namespace" hidden:"true"`
 }
 
-func (p OwnerParams) owner() (service.Owner, error) {
+func (p OwnerParams) owner() (organization.Owner, error) {
 	if p.Namespace != "" {
-		return service.Owner{}, errNamespaceArgument
+		return organization.Owner{}, errNamespaceArgument
 	}
-	return service.Owner{Organization: p.Organization, Public: p.Public}, nil
+	return organization.Owner{Organization: p.Organization, Public: p.Public}, nil
 }
 
 // NameParams name a connector.
@@ -192,7 +194,7 @@ type WriteFields struct {
 }
 
 func (f WriteFields) write(name string) service.Write {
-	return service.Write{Owner: service.Owner{Organization: f.Organization, Public: f.Public}, Name: name, Mode: f.Mode, DryRun: f.DryRun}
+	return service.Write{Owner: organization.Owner{Organization: f.Organization, Public: f.Public}, Name: name, Mode: f.Mode, DryRun: f.DryRun}
 }
 
 // specObject is the spec member of a create or an update: a JSON object the

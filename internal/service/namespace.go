@@ -49,7 +49,7 @@ func (s *Service) newPublicNamespace(spec connector.Spec) string {
 // Organization, and muster's namespace and the Platform public namespace are
 // never an organization's. muster must serve it: its
 // mcpServerNamespaceSelector selects it.
-func (s *Service) ownerNamespace(ctx context.Context, caller *kube.Clients, o Owner) (string, error) {
+func (s *Service) ownerNamespace(ctx context.Context, caller *kube.Clients, o organization.Owner) (string, error) {
 	own := s.clients.Own()
 	resolver := organization.Resolver{
 		Dynamic:            own.Dynamic,
@@ -57,7 +57,7 @@ func (s *Service) ownerNamespace(ctx context.Context, caller *kube.Clients, o Ow
 		MemberResource:     connector.GVR.GroupResource(),
 		ReservedNamespaces: []string{s.cfg.MusterNamespace, s.cfg.PublicNamespace},
 	}
-	ns, err := resolver.Resolve(ctx, caller.Authorizer(), o.Organization, o.Public)
+	ns, err := resolver.Resolve(ctx, caller.Authorizer(), o)
 	if err != nil {
 		return "", err
 	}
@@ -70,7 +70,7 @@ func (s *Service) ownerNamespace(ctx context.Context, caller *kube.Clients, o Ow
 // listNamespaces are the namespaces list_connectors reads for o: the
 // organization's, or the namespaces of the Public connectors the caller may
 // list connectors in. A caller who may list in none is refused.
-func (s *Service) listNamespaces(ctx context.Context, caller *kube.Clients, o Owner) ([]string, error) {
+func (s *Service) listNamespaces(ctx context.Context, caller *kube.Clients, o organization.Owner) ([]string, error) {
 	if o.Organization != "" {
 		namespace, err := s.ownerNamespace(ctx, caller, o)
 		if err != nil {

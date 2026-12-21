@@ -6,6 +6,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/giantswarm/mcp-toolkit/k8s/organization"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -98,13 +100,13 @@ func TestAFailedAccessReviewLeavesItsPermissionOut(t *testing.T) {
 		return authorizationv1.SubjectAccessReviewStatus{Allowed: true}, nil
 	}, docs), Config{MusterNamespace: "agent-platform"}, nil)
 
-	listing, err := svc.List(t.Context(), Owner{})
+	listing, err := svc.List(t.Context(), organization.Owner{})
 	require.NoError(t, err)
 	list, listed := permissionsOf(t, listing)
 	assert.Equal(t, map[string]any{}, list, "createConnectors is not known")
 	assert.Equal(t, []map[string]any{{"updateConnector": false}}, listed, "deleteConnector is not known")
 
-	got, err := svc.Get(t.Context(), Owner{}, "docs")
+	got, err := svc.Get(t.Context(), organization.Owner{}, "docs")
 	require.NoError(t, err)
 	shown, _ := permissionsOf(t, got)
 	assert.Equal(t, map[string]any{"updateConnector": false}, shown, "deleteConnector is not known")
@@ -115,8 +117,8 @@ func TestAFailedAccessReviewLeavesItsPermissionOut(t *testing.T) {
 		}
 		return authorizationv1.SubjectAccessReviewStatus{Allowed: true}, nil
 	}, docs), Config{MusterNamespace: "agent-platform"}, nil)
-	_, err = refused.List(t.Context(), Owner{})
+	_, err = refused.List(t.Context(), organization.Owner{})
 	assert.True(t, errors.Is(err, apperr.ErrAuthRequired), err)
-	_, err = refused.Get(t.Context(), Owner{}, "docs")
+	_, err = refused.Get(t.Context(), organization.Owner{}, "docs")
 	assert.True(t, errors.Is(err, apperr.ErrAuthRequired), err)
 }
