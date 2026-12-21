@@ -1,0 +1,44 @@
+suite: mcp allowed hosts and origins
+templates:
+  - templates/deployment.yaml
+release:
+  name: connector-manager
+  namespace: agent-platform
+set:
+  oauth:
+    enabled: false
+tests:
+  - it: renders neither variable by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MCP_ALLOWED_HOSTS
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MCP_ALLOWED_ORIGINS
+          any: true
+
+  - it: joins the lists into MCP_ALLOWED_HOSTS and MCP_ALLOWED_ORIGINS
+    set:
+      mcp.allowedHosts: [connector-manager.example.test, connector-manager.agent-platform.svc]
+      mcp.allowedOrigins: ["https://portal.example.test"]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MCP_ALLOWED_HOSTS
+            value: connector-manager.example.test,connector-manager.agent-platform.svc
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MCP_ALLOWED_ORIGINS
+            value: https://portal.example.test
+
+  - it: refuses an origin with a path
+    set:
+      mcp.allowedOrigins: ["https://portal.example.test/app"]
+    asserts:
+      - failedTemplate: {}

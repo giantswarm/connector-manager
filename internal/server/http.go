@@ -30,6 +30,10 @@ type Config struct {
 	// MCPAddr is the MCP endpoint's address; empty serves no MCP.
 	MCPAddr string
 	MCPPath string
+	// Origins names the hosts a proxy forwards to either listener and the
+	// browser origins they trust (httpx.OriginPolicyFromEnv); the hosts also
+	// go to mcp-go's own DNS rebinding check.
+	Origins httpx.OriginPolicy
 	// ShutdownContext returns the application's shared dependency deadline.
 	ShutdownContext func() context.Context
 	// OAuth, when set, makes both listeners an OAuth 2.1 resource server
@@ -67,11 +71,26 @@ func New(cfg Config, svc *service.Service, mcpSrv *mcpserver.MCPServer, log *slo
 		s.oauth = o
 	}
 
+	// The REST API and the MCP endpoint answer the same callers, so both get
+	// the same Host and Origin checks; the health endpoints and the OAuth
+	// metadata stay open.
+	protect := func(next http.Handler) (http.Handler, error) {
+		protected, err := httpx.ProtectOriginWith(next, cfg.Origins)
+		if err != nil {
+			return nil, fmt.Errorf("%s / %s: %w", httpx.EnvAllowedHosts, httpx.EnvAllowedOrigins, err)
+		}
+		return protected, nil
+	}
+
 	restMux := http.NewServeMux()
 	s.health.Mount(restMux)
 	routes := http.NewServeMux()
 	api.NewREST(svc, log).Register(routes)
-	restMux.Handle(api.Prefix+"/", s.guard(routes))
+	protectedREST, err := protect(s.guard(routes))
+	if err != nil {
+		return nil, err
+	}
+	restMux.Handle(api.Prefix+"/", protectedREST)
 	if s.oauth != nil {
 		s.oauth.register(restMux)
 	}
@@ -81,8 +100,15 @@ func New(cfg Config, svc *service.Service, mcpSrv *mcpserver.MCPServer, log *slo
 		mcpMux := http.NewServeMux()
 		// mcp-go reads a POST body whole before validating it: the bound keeps
 		// that read to what the REST API accepts.
-		handler := mcpserver.NewStreamableHTTPServer(mcpSrv, mcpserver.WithEndpointPath(cfg.MCPPath), mcpserver.WithStateLess(true))
-		mcpMux.Handle(cfg.MCPPath, httpx.ProtectOrigin(http.MaxBytesHandler(s.guard(handler), maxMCPBodyBytes)))
+		handler := mcpserver.NewStreamableHTTPServer(mcpSrv,
+			mcpserver.WithEndpointPath(cfg.MCPPath),
+			mcpserver.WithStateLess(true),
+			mcpserver.WithAllowedHosts(cfg.Origins.AllowedHosts...))
+		protectedMCP, err := protect(http.MaxBytesHandler(s.guard(handler), maxMCPBodyBytes))
+		if err != nil {
+			return nil, err
+		}
+		mcpMux.Handle(cfg.MCPPath, protectedMCP)
 		if s.oauth != nil {
 			s.oauth.register(mcpMux)
 		}

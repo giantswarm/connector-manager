@@ -29,9 +29,22 @@ service:
   # opens to muster alone.
   mcpPort: 8081
 
-mcp:
+# -- The MCP endpoint's path, and the hosts and browser origins both
+# listeners accept, rendered into MCP_ALLOWED_HOSTS and MCP_ALLOWED_ORIGINS by
+# helm-mcp-lib. The schema is the library's `mcp` schema at the tag of the
+# helm-mcp-lib version Chart.yaml depends on: keep the two equal.
+mcp:  # @schema $ref: https://raw.githubusercontent.com/giantswarm/helm-mcp-lib/refs/tags/v0.14.1/helm/helm-mcp-lib/schemas/mcp.schema.json; skipProperties: true
   # -- Path of the MCP endpoint.
   path: /mcp
+  # -- Host header values both listeners are reached by (MCP_ALLOWED_HOSTS).
+  # Empty: only a request on a loopback listener has its Host checked. With any
+  # listed, every request's Host must be one of them or a loopback host, the
+  # Service names muster and the gateway call included.
+  allowedHosts: []
+  # -- Browser origins both listeners trust for cross-origin requests
+  # (MCP_ALLOWED_ORIGINS), each scheme://host[:port]. A request with no Origin
+  # header, such as the portal backend's or muster's, is not affected.
+  allowedOrigins: []
 
 namespaces:
   # -- muster's namespace, a place of the platform's Public connectors (the

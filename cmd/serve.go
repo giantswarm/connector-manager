@@ -15,6 +15,7 @@ import (
 
 	credentialclient "github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/mcp-oauth/oauthconfig"
+	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/giantswarm/mcp-toolkit/telemetry/metrics"
 	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
@@ -197,7 +198,7 @@ func runServe(ctx context.Context, o *serveOptions) error {
 		mcpOptions = append(mcpOptions, api.WithElicitor(elicitor))
 	}
 	mcpSrv := api.NewMCPServer(svc, build, mcpOptions...)
-	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, ShutdownContext: budget.WorkContext}
+	cfg := server.Config{Addr: o.listen, MCPAddr: o.mcpListen, MCPPath: o.mcpPath, Origins: httpx.OriginPolicyFromEnv(), ShutdownContext: budget.WorkContext}
 	if o.oauthEnabled {
 		cfg.OAuth = &server.OAuthConfig{Settings: oauthSettings}
 	}
