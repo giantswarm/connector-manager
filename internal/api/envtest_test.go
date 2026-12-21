@@ -427,6 +427,113 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.Empty(t, h.remote.Files(forgedRepo, "main")["forged/connector-manager/agent-platform.committed.yaml"])
 	})
 
+	t.Run("a display name and tags are written on create, read back, kept or replaced on update and removed when cleared", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "named", "spec": plainSpec(), "displayName": "  Product docs ", "tags": []any{"docs", "product"}})
+		require.False(t, isErr, text)
+		obj := h.get(platformNS, "named")
+		assert.Equal(t, "Product docs", obj.GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
+		assert.Equal(t, "docs,product", obj.GetAnnotations()[toolkitk8s.TagsAnnotation])
+		c := h.connector("named")
+		assert.Equal(t, "Product docs", c.DisplayName)
+		assert.Equal(t, []string{"docs", "product"}, c.Tags)
+
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "named", "spec": map[string]any{"description": "spec only"}})
+		require.False(t, isErr, text)
+		c = h.connector("named")
+		assert.Equal(t, "Product docs", c.DisplayName, "an update without displayName keeps it")
+		assert.Equal(t, []string{"docs", "product"}, c.Tags, "an update without tags keeps them")
+
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "named", "displayName": "Docs", "tags": []any{"docs"}})
+		require.False(t, isErr, text)
+		c = h.connector("named")
+		assert.Equal(t, "Docs", c.DisplayName)
+		assert.Equal(t, []string{"docs"}, c.Tags)
+		assert.Equal(t, "spec only", c.Spec["description"], "an update without spec keeps it")
+
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "named", "tags": []any{"Docs"}})
+		require.True(t, isErr, text)
+		assert.Contains(t, text, `tag "Docs" must be`)
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "named"})
+		require.True(t, isErr, text)
+		assert.Contains(t, text, "send spec, displayName or tags")
+
+		for _, removal := range []map[string]any{{"displayName": "", "tags": []any{}}, {"displayName": nil, "tags": nil}} {
+			text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "named", "displayName": "Docs", "tags": []any{"docs"}})
+			require.False(t, isErr, text)
+			removal["name"] = "named"
+			text, isErr = h.tool("editor", ToolUpdateConnector, removal)
+			require.False(t, isErr, text)
+			obj = h.get(platformNS, "named")
+			assert.NotContains(t, obj.GetAnnotations(), toolkitk8s.DisplayNameAnnotation, "%v removes", removal)
+			assert.NotContains(t, obj.GetAnnotations(), toolkitk8s.TagsAnnotation, "%v removes", removal)
+		}
+	})
+
+	t.Run("an etag read before someone else renamed the connector is refused", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "renamed", "spec": plainSpec(), "displayName": "Docs"})
+		require.False(t, isErr, text)
+		read := h.connector("renamed")
+
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "renamed", "displayName": "Their docs"})
+		require.False(t, isErr, text)
+		assert.NotEqual(t, read.ETag, h.connector("renamed").ETag, "a rename changes the etag, though not the generation")
+
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "renamed", "displayName": "My docs", "etag": read.ETag})
+		require.True(t, isErr, text)
+		assert.Contains(t, text, "has changed since you read it")
+		assert.Equal(t, "Their docs", h.connector("renamed").DisplayName)
+	})
+
+	t.Run("a display name and tags go into git in mode commit, on create and on update", func(t *testing.T) {
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"preset": "ask-all", "name": "committed-named", "spec": plainSpec(), "displayName": "Docs", "tags": []any{"docs"}, "mode": service.ModeCommit})
+		require.False(t, isErr, text)
+		var inPR unstructured.Unstructured
+		require.NoError(t, sigsyaml.Unmarshal([]byte(h.prFile(gitopsRepo, "platform/connector-manager/agent-platform.committed-named.yaml")), &inPR.Object))
+		assert.Equal(t, "Docs", inPR.GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
+		assert.Equal(t, "docs", inPR.GetAnnotations()[toolkitk8s.TagsAnnotation])
+
+		stored := h.get(platformNS, "git-managed")
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "git-managed", "displayName": "Managed docs", "tags": []any{"gitops"}})
+		require.True(t, isErr, text)
+		assert.True(t, strings.HasPrefix(text, "gitops_owned: "), text)
+		text, isErr = h.tool("editor", ToolUpdateConnector, map[string]any{"name": "git-managed", "displayName": "Managed docs", "tags": []any{"gitops"}, "mode": service.ModeCommit})
+		require.False(t, isErr, text)
+		res := h.result(text)
+		require.NotNil(t, res.Commit)
+		inPR = unstructured.Unstructured{}
+		require.NoError(t, sigsyaml.Unmarshal(h.remote.Files(gitopsRepo, res.Commit.Branch)["platform/connector-manager/agent-platform.git-managed.yaml"], &inPR.Object))
+		assert.Equal(t, "Managed docs", inPR.GetAnnotations()[toolkitk8s.DisplayNameAnnotation])
+		assert.Equal(t, "gitops", inPR.GetAnnotations()[toolkitk8s.TagsAnnotation])
+		storedSpec, err := json.Marshal(stored.Object["spec"])
+		require.NoError(t, err)
+		specInPR, err := json.Marshal(inPR.Object["spec"])
+		require.NoError(t, err)
+		assert.JSONEq(t, string(storedSpec), string(specInPR), "an update without spec leaves it as stored")
+		assert.NotContains(t, h.get(platformNS, "git-managed").GetAnnotations(), toolkitk8s.DisplayNameAnnotation, "nothing changed live")
+	})
+
+	t.Run("REST writes and reads a display name and tags", func(t *testing.T) {
+		status, body := h.call("editor", http.MethodPost, "/api/v1/connectors", map[string]any{"preset": "ask-all", "name": "rest-named", "spec": plainSpec(), "displayName": "Docs", "tags": []string{"docs"}})
+		require.Equal(t, http.StatusCreated, status, string(body))
+		status, body = h.call("editor", http.MethodPatch, "/api/v1/connectors/rest-named", map[string]any{"displayName": "REST docs"})
+		require.Equal(t, http.StatusOK, status, string(body))
+		status, body = h.call("editor", http.MethodGet, "/api/v1/connectors/rest-named", nil)
+		require.Equal(t, http.StatusOK, status, string(body))
+		var c connector.Connector
+		require.NoError(t, json.Unmarshal(body, &c))
+		assert.Equal(t, "REST docs", c.DisplayName)
+		assert.Equal(t, []string{"docs"}, c.Tags, "tags left out are kept")
+		status, body = h.call("editor", http.MethodPatch, "/api/v1/connectors/rest-named", map[string]any{"tags": []string{"Bad"}})
+		assert.Equal(t, http.StatusBadRequest, status, string(body))
+		status, body = h.call("editor", http.MethodPatch, "/api/v1/connectors/rest-named", map[string]any{})
+		assert.Equal(t, http.StatusBadRequest, status, string(body))
+		status, body = h.call("editor", http.MethodPatch, "/api/v1/connectors/rest-named", map[string]any{"displayName": nil, "tags": nil})
+		require.Equal(t, http.StatusOK, status, string(body))
+		obj := h.get(platformNS, "rest-named")
+		assert.NotContains(t, obj.GetAnnotations(), toolkitk8s.DisplayNameAnnotation, "null removes, as in JSON Merge Patch")
+		assert.NotContains(t, obj.GetAnnotations(), toolkitk8s.TagsAnnotation, "null removes, as in JSON Merge Patch")
+	})
+
 	t.Run("a new connector gets autoStart true unless its spec sets it, in the dry run's answer, in git and live", func(t *testing.T) {
 		withAutoStart := func(value any) map[string]any {
 			spec := plainSpec()

@@ -4,7 +4,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 	"github.com/giantswarm/mcp-oauth/handler"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	"github.com/giantswarm/mcp-toolkit/openapi"
 	"github.com/giantswarm/muster/v5/pkg/toolapproval"
 
@@ -74,7 +77,8 @@ func (h *REST) mount(mux *http.ServeMux) huma.API {
 	huma.Register(api, operation(http.MethodGet, "getConnector", ToolGetConnector, "/connectors/{name}",
 		"Get one connector", "Header values are hidden. The `ETag` header carries the connector's `etag` as an entity tag, for `If-Match`."), h.get)
 	huma.Register(api, writeOperation(api, http.MethodPatch, "updateConnector", ToolUpdateConnector, "/connectors/{name}", http.StatusOK,
-		"Change the spec fields sent", "Only the fields of `spec` that the body sends change; a field left out keeps its stored value. "+
+		"Change the spec fields, display name or tags sent", "The body sends `spec`, `displayName` or `tags`; what it leaves out keeps its stored value. `\"\"`, `[]` or `null` removes `displayName` or `tags`. "+
+			"Only the fields of `spec` that the body sends change; a field left out keeps its stored value. "+
 			"A field sent replaces its whole value, an object or a list too; `\"\"`, `[]` or `{}` clears it, and `null` removes it (JSON Merge Patch, RFC 7396). "+
 			"A null `autoStart` counts as left out, as on create, and keeps its stored value (`true` when none is stored). "+
 			"The approval settings, `suspended` and `restartRequestedAt` keep their stored values; a header sent as `(hidden)` keeps its stored value. "+
@@ -218,11 +222,80 @@ const specDoc = "A muster MCPServer spec (muster's API types; the API server's C
 	"A credential in a plain `headers` value is refused. `approval` (the body's own `preset` or `approval` on a create) and `restartRequestedAt` are refused here."
 
 type createBody struct {
-	Name string     `json:"name" doc:"The connector's name (the MCPServer)"`
-	Spec specObject `json:"spec"`
+	Name        string     `json:"name" doc:"The connector's name (the MCPServer)"`
+	Spec        specObject `json:"spec"`
+	DisplayName string     `json:"displayName,omitempty" doc:"The name people see in place of name"`
+	Tags        tagList    `json:"tags,omitempty"`
 	ApprovalFields
 	WriteFields
 	RequestID string `json:"requestId,omitempty" maxLength:"128" doc:"Any new value starts a new key entry after one was cancelled or ended uncertain"`
+}
+
+// tagsDoc describes the tags member.
+const tagsDoc = "Words UIs filter and group the connector by: lowercase letters and digits joined by single hyphens, unique"
+
+// tagList is a create's tags: at most k8s.MaxTags.
+type tagList []string
+
+// Schema is the tag rules of mcp-toolkit's k8s package.
+func (tagList) Schema(huma.Registry) *huma.Schema {
+	schema := tagsSchema(tagsDoc)
+	schema.MaxItems = new(toolkitk8s.MaxTags)
+	return schema
+}
+
+func tagsSchema(doc string) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeArray, UniqueItems: true, Description: doc,
+		Items: &huma.Schema{Type: huma.TypeString, Pattern: toolkitk8s.TagPattern, MaxLength: new(toolkitk8s.MaxTagLength)}}
+}
+
+// mergePatchMember is a member of an update body as JSON Merge Patch (RFC
+// 7396) reads it: left out, null, or a value.
+type mergePatchMember[T any] struct {
+	sent  bool
+	value *T
+}
+
+// UnmarshalJSON records that the body sends the member; null leaves value
+// nil.
+func (m *mergePatchMember[T]) UnmarshalJSON(raw []byte) error {
+	m.sent = true
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil
+	}
+	return json.Unmarshal(raw, &m.value)
+}
+
+// change is the member as connector.Metadata takes it: nil when left out,
+// the zero value, which removes, when null.
+func (m mergePatchMember[T]) change() *T {
+	switch {
+	case !m.sent:
+		return nil
+	case m.value == nil:
+		return new(T)
+	}
+	return m.value
+}
+
+// displayNamePatch is an update's displayName.
+type displayNamePatch struct{ mergePatchMember[string] }
+
+// Schema is a string or null.
+func (displayNamePatch) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{Type: huma.TypeString, Nullable: true,
+		Description: "The name people see in place of name; `\"\"` or `null` removes it, left out keeps it"}
+}
+
+// tagsPatch is an update's tags. A list already past k8s.MaxTags may be
+// sent back or shortened, so its schema has no maxItems.
+type tagsPatch struct{ mergePatchMember[[]string] }
+
+// Schema is the tag rules, without the limit, or null.
+func (tagsPatch) Schema(huma.Registry) *huma.Schema {
+	schema := tagsSchema(tagsDoc + "; replaces the stored list, `[]` or `null` removes it, left out keeps it")
+	schema.Nullable = true
+	return schema
 }
 
 // presetName is the name of one of muster's approval presets.
@@ -303,7 +376,9 @@ type approvalInput struct {
 }
 
 type updateBody struct {
-	Spec specObject `json:"spec"`
+	Spec        specObject       `json:"spec,omitempty"`
+	DisplayName displayNamePatch `json:"displayName,omitempty"`
+	Tags        tagsPatch        `json:"tags,omitempty"`
 	WriteFields
 	RequestID string `json:"requestId,omitempty" maxLength:"128" doc:"Any new value starts a new key entry after one was cancelled or ended uncertain"`
 }
@@ -400,7 +475,7 @@ func (h *REST) get(ctx context.Context, in *NameParams) (*connectorOutput, error
 
 func (h *REST) create(ctx context.Context, in *createInput) (*resultOutput, error) {
 	ctx = withRequest(ctx, ToolCreateConnector, in.RawBody)
-	res, err := h.svc.Create(ctx, in.Body.write(in.Body.Name), connector.Spec(in.Body.Spec), in.Body.args(nil))
+	res, err := h.svc.Create(ctx, in.Body.write(in.Body.Name), connector.Spec(in.Body.Spec), connector.Metadata{DisplayName: &in.Body.DisplayName, Tags: (*[]string)(&in.Body.Tags)}, in.Body.args(nil))
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}
@@ -414,7 +489,7 @@ func (h *REST) update(ctx context.Context, in *updateInput) (*resultOutput, erro
 	if w.IfMatch, err = entityTag(in.IfMatch); err != nil {
 		return nil, h.problem(ctx, err)
 	}
-	res, err := h.svc.Update(ctx, w, connector.Spec(in.Body.Spec))
+	res, err := h.svc.Update(ctx, w, connector.Spec(in.Body.Spec), connector.Metadata{DisplayName: in.Body.DisplayName.change(), Tags: in.Body.Tags.change()})
 	if err != nil {
 		return nil, h.problem(ctx, err)
 	}

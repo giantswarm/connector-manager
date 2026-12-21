@@ -10,6 +10,7 @@ import (
 	"github.com/giantswarm/mcp-toolkit/k8s/organization"
 
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
+	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
 	policymcpgo "github.com/giantswarm/mcp-toolkit/toolpolicy/mcpgo"
@@ -48,16 +49,18 @@ func ToolNames() []string {
 }
 
 const (
-	argName      = "name"
-	argSpec      = "spec"
-	argDryRun    = "dryRun"
-	argMode      = "mode"
-	argSuspended = "suspended"
-	argPreset    = "preset"
-	argApproval  = "approval"
-	argTools     = "tools"
-	argETag      = "etag"
-	argIfMatch   = "ifMatch"
+	argName        = "name"
+	argSpec        = "spec"
+	argDryRun      = "dryRun"
+	argMode        = "mode"
+	argSuspended   = "suspended"
+	argPreset      = "preset"
+	argApproval    = "approval"
+	argTools       = "tools"
+	argETag        = "etag"
+	argDisplayName = "displayName"
+	argTags        = "tags"
+	argIfMatch     = "ifMatch"
 )
 
 // specDescription is the spec argument's description.
@@ -119,6 +122,51 @@ func ownerArgs() mcp.ToolOption {
 		mcp.WithString(organization.ArgOrganization, mcp.Description(organization.OrganizationDescription+" Without it: the platform's Public connectors."))(t)
 		mcp.WithBoolean(organization.ArgPublic, mcp.Description(organization.PublicDescription))(t)
 	}
+}
+
+// metadataArgs are displayName and tags. A create takes at most
+// k8s.MaxTags tags; an update may send back or shorten a stored list past
+// the limit, so its schema leaves maxItems out.
+func metadataArgs(update bool) mcp.ToolOption {
+	name, tags := "The name people see in place of name", "Words UIs filter and group the connector by"
+	items := []mcp.PropertyOption{mcp.Description(tags), mcp.UniqueItems(true), mcp.WithStringItems(mcp.Pattern(toolkitk8s.TagPattern), mcp.MaxLength(toolkitk8s.MaxTagLength))}
+	if update {
+		name += `; "" or null removes it, left out keeps it`
+		items[0] = mcp.Description(tags + "; replaces the stored list, [] or null removes it, left out keeps it")
+	} else {
+		items = append(items, mcp.MaxItems(toolkitk8s.MaxTags))
+	}
+	return func(t *mcp.Tool) {
+		mcp.WithString(argDisplayName, mcp.Description(name))(t)
+		mcp.WithArray(argTags, items...)(t)
+	}
+}
+
+// metadataOf reads displayName and tags: a nil field was left out, and null
+// removes, as "" and [] do.
+func metadataOf(req mcp.CallToolRequest) (m connector.Metadata, err error) {
+	args := req.GetArguments()
+	if v, ok := args[argDisplayName]; ok {
+		name, ok := v.(string)
+		if !ok && v != nil {
+			return m, fmt.Errorf("%w: %s must be a string", apperr.ErrInvalid, argDisplayName)
+		}
+		m.DisplayName = &name
+	}
+	if v, ok := args[argTags]; ok {
+		list, ok := v.([]any)
+		if !ok && v != nil {
+			return m, fmt.Errorf("%w: %s must be a list of strings", apperr.ErrInvalid, argTags)
+		}
+		tags := make([]string, len(list))
+		for i, item := range list {
+			if tags[i], ok = item.(string); !ok {
+				return m, fmt.Errorf("%w: %s must be a list of strings", apperr.ErrInvalid, argTags)
+			}
+		}
+		m.Tags = &tags
+	}
+	return m, nil
 }
 
 func nameArg() mcp.ToolOption {
@@ -220,6 +268,7 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 			"Needs preset or approval. spec.autoStart is true when left out; false waits for restart_connector. "+specKinds),
 		nameArg(), ownerArgs(),
 		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription), mcp.AdditionalProperties(true)),
+		metadataArgs(false),
 		approvalArgs("A preset: "+presets()+"; a new connector lists no tools, so only its rule is written"),
 		requestIDArg(),
 		writeArgs(commit),
@@ -228,11 +277,12 @@ func NewMCPServer(svc *service.Service, build buildinfo.Info, opts ...Option) *m
 	), t.credentials.run(t.create))
 
 	s.AddTool(mcp.NewTool(ToolUpdateConnector,
-		tooldescmcpgo.Describe("Change a connector's spec fields passed, as you; others stay.",
-			"A field passed replaces its whole value; \"\", [] or {} clears it, null removes it (not autoStart). "+
+		tooldescmcpgo.Describe("Change spec fields, displayName or tags sent, as you; others stay.",
+			"A spec field replaces its whole value; \"\", [] or {} clears it, null removes it (not autoStart). "+
 				"Approval, suspension, restart and a header sent as (hidden) stay. "+specKinds),
 		nameArg(), ownerArgs(),
-		mcp.WithObject(argSpec, mcp.Required(), mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
+		mcp.WithObject(argSpec, mcp.Description(specDescription+"; only the fields passed"), mcp.AdditionalProperties(true)),
+		metadataArgs(true),
 		etagArgs(),
 		requestIDArg(),
 		writeArgs(commit),
@@ -321,19 +371,33 @@ func (t *tools) create(ctx context.Context, req mcp.CallToolRequest) (*service.R
 	if err != nil {
 		return nil, err
 	}
+	m, err := metadataOf(req)
+	if err != nil {
+		return nil, err
+	}
 	args := req.GetArguments()
-	return t.svc.Create(ctx, w, spec, connector.ApprovalArgs{Preset: args[argPreset], Approval: args[argApproval]})
+	return t.svc.Create(ctx, w, spec, m, connector.ApprovalArgs{Preset: args[argPreset], Approval: args[argApproval]})
 }
 
 func (t *tools) update(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
-	w, spec, err := writeWithSpec(req)
+	w, err := writeOf(req)
+	if err != nil {
+		return nil, err
+	}
+	var spec connector.Spec
+	if v, ok := req.GetArguments()[argSpec]; ok {
+		if spec, ok = v.(map[string]any); !ok {
+			return nil, fmt.Errorf("%w: spec must be a JSON object (a muster MCPServer spec)", apperr.ErrInvalid)
+		}
+	}
+	m, err := metadataOf(req)
 	if err != nil {
 		return nil, err
 	}
 	if err = etagOf(req, &w); err != nil {
 		return nil, err
 	}
-	return t.svc.Update(ctx, w, spec)
+	return t.svc.Update(ctx, w, spec, m)
 }
 
 func (t *tools) replaceCredential(ctx context.Context, req mcp.CallToolRequest) (*service.Result, error) {
