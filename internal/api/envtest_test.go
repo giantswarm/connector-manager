@@ -411,19 +411,19 @@ func TestEnvtestConnectors(t *testing.T) {
 		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "reported", "spec": plainSpec(), "preset": "ask-all"})
 		require.False(t, isErr, text)
 
-		for tool, args := range map[string]map[string]any{
-			ToolUpdateConnector:      {"spec": map[string]any{"description": "changed"}, "etag": h.connector("reported").ETag},
-			ToolSetConnectorApproval: {"approval": map[string]any{"rule": "Block"}},
+		for _, row := range []struct {
+			tool string
+			args map[string]any
+		}{
+			{ToolUpdateConnector, map[string]any{"spec": map[string]any{"description": "changed"}, "etag": h.connector("reported").ETag}},
+			{ToolSetConnectorApproval, map[string]any{"approval": map[string]any{"rule": "Block"}}},
 		} {
 			h.beforeWrite = newStatus("reported")
-			text, isErr = h.tool("editor", tool, withArg(args, "name", "reported"))
-			require.False(t, isErr, "%s: %s", tool, text)
+			text, isErr = h.tool("editor", row.tool, withArg(row.args, "name", "reported"))
+			require.False(t, isErr, "%s: %s", row.tool, text)
 			require.Nil(t, h.beforeWrite, "the status changed before the write")
-			if tool == ToolUpdateConnector {
-				continue
-			}
-			assert.Equal(t, map[string]any{"rule": "Block"}, h.approval(platformNS, "reported"))
 		}
+		assert.Equal(t, map[string]any{"rule": "Block"}, h.approval(platformNS, "reported"))
 		assert.Equal(t, "changed", nested(t, h.get(platformNS, "reported"), "spec", "description"))
 		assert.Equal(t, count, nested(t, h.get(platformNS, "reported"), "status", "restartCount"), "the status stays muster's")
 
