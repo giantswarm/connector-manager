@@ -572,7 +572,7 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 					require.Nil(t, response["error"], response)
 					refusal := response["result"].(map[string]any)
 					require.Equal(t, true, refusal["isError"], response)
-					assert.Contains(t, refusal["content"].([]any)[0].(map[string]any)["text"], "nothing was written")
+					assert.Contains(t, refusal["content"].([]any)[0].(map[string]any)["text"], "nothing was done")
 					h.assertAbsent(row.namespace, name)
 					assert.Len(t, h.remote.PullRequests(), pullRequests, "no pull request")
 				}
