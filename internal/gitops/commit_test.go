@@ -270,12 +270,10 @@ func TestACommitWithoutAGitHubTokenNamesTheGrant(t *testing.T) {
 // of a new connector, or of one that Kustomization applies, is refused on its
 // dry run, its commit and its credential's recipients, before GitHub is
 // reached, for the person's user too (giantswarm/connector-manager#22, item
-// 3). A value that is no list
-// is refused too.
+// 3).
 func TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused(t *testing.T) {
 	for name, substituteFrom := range map[string]any{
-		"a list":  []any{map[string]any{"kind": "Secret", "name": "cluster-values"}},
-		"no list": map[string]any{"kind": "Secret", "name": "cluster-values"},
+		"a list": []any{map[string]any{"kind": "Secret", "name": "cluster-values"}},
 	} {
 		dyn := fluxCluster(map[string]any{"substituteFrom": substituteFrom})
 		for _, row := range []struct {
@@ -313,6 +311,25 @@ func TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused
 			})
 		}
 	}
+}
+
+// TestCommitIntoAKustomizationWhoseSubstituteFromIsNoListFails: the
+// Kustomization does not decode, so the write fails before GitHub is reached.
+func TestCommitIntoAKustomizationWhoseSubstituteFromIsNoListFails(t *testing.T) {
+	dyn := fluxCluster(map[string]any{"substituteFrom": map[string]any{"kind": "Secret", "name": "cluster-values"}})
+	const want = "decode Kustomization flux-system/flux"
+	for _, dryRun := range []bool{true, false} {
+		_, err := offlineCommitter(t, dyn).Commit(t.Context(), gitops.Request{
+			Namespace: namespace, Write: mcpServer("docs"), DryRun: dryRun,
+			Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector",
+		})
+		require.ErrorContains(t, err, want)
+	}
+
+	stored := mcpServer("existing")
+	stored.SetLabels(map[string]string{gitops.LabelKustomizeName: "flux", gitops.LabelKustomizeNamespace: "flux-system"})
+	_, err := gitops.Applying(t.Context(), dyn, stored)
+	require.ErrorContains(t, err, want)
 }
 
 // TestCommitIntoAKustomizationThatSubstitutesNothingFromConfigMapsOrSecretsOpensThePullRequest:
