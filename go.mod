@@ -6,7 +6,7 @@ require (
 	filippo.io/age v1.4.0
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/giantswarm/credential-api/client v0.8.0
-	github.com/giantswarm/gitops-commit v0.25.0
+	github.com/giantswarm/gitops-commit v0.25.4
 	github.com/giantswarm/mcp-oauth v1.44.0
 	github.com/giantswarm/mcp-toolkit v0.29.0
 	github.com/giantswarm/mcp-toolkit/k8s v0.9.0
@@ -91,6 +91,11 @@ require (
 	github.com/evanphx/json-patch/v5 v5.9.11 // indirect
 	github.com/fatih/color v1.19.0 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
+	github.com/fluxcd/kustomize-controller/api v1.10.3 // indirect
+	github.com/fluxcd/pkg/apis/acl v0.12.0 // indirect
+	github.com/fluxcd/pkg/apis/kustomize v1.23.0 // indirect
+	github.com/fluxcd/pkg/apis/meta v1.40.0 // indirect
+	github.com/fluxcd/source-controller/api v1.10.3 // indirect
 	github.com/fxamacker/cbor/v2 v2.10.0 // indirect
 	github.com/getsops/gopgagent v0.0.0-20241224165529-7044f28e491e // indirect
 	github.com/getsops/sops/v3 v3.13.3 // indirect
