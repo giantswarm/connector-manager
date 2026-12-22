@@ -225,7 +225,7 @@ func seededRemote(files map[string][]byte) *forgetest.Remote {
 
 // TestCommitToARepositoryTheAppDoesNotReachIsRefused: GitHub answers 404 for
 // a repository the person's App grant cannot read, so the commit is refused
-// as repository_unavailable, naming the repository and the App to install,
+// as a conflict, naming the repository and the App to install,
 // before any pull request is opened.
 func TestCommitToARepositoryTheAppDoesNotReachIsRefused(t *testing.T) {
 	remote := seededRemote(map[string][]byte{parentFile: []byte("resources:\n  - connector-manager\n")})
@@ -236,9 +236,31 @@ func TestCommitToARepositoryTheAppDoesNotReachIsRefused(t *testing.T) {
 		Namespace: namespace, Write: mcpServer("docs"),
 		Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector",
 	})
-	require.ErrorIs(t, err, gitops.ErrRepositoryUnavailable)
+	require.ErrorIs(t, err, apperr.ErrConflict)
 	assert.Contains(t, err.Error(), "the GitHub App you granted in muster as github-app does not reach giantswarm/lab-gitops")
 	assert.Empty(t, remote.PullRequests())
+}
+
+// TestACommitWithoutAGitHubTokenNamesTheGrant: the person grants the App; a
+// new access token of theirs would change nothing.
+func TestACommitWithoutAGitHubTokenNamesTheGrant(t *testing.T) {
+	remote := seededRemote(map[string][]byte{parentFile: []byte("resources: []\n")})
+	committer := gitops.NewCommitter(func(string) (gitops.Remote, error) { return remote, nil }, "github-app",
+		func(context.Context) (*gitops.GitHubUserAccessToken, error) { return nil, nil }, fluxCluster(nil))
+	req := gitops.Request{
+		Namespace: namespace, Write: mcpServer("docs"),
+		Verb: "create", Summary: "Create connector agent-platform/docs", Tool: "create_connector",
+	}
+
+	_, commit := committer.Commit(t.Context(), req)
+	_, recipients := committer.Recipients(t.Context(), req, "docs-credential")
+	_, target := committer.CredentialTarget(t.Context(), namespace, "docs-credential", []string{"authorization"})
+	for name, err := range map[string]error{"commit": commit, "recipients": recipients, "credential target": target} {
+		var grant *gitops.GrantRequiredError
+		require.ErrorAs(t, err, &grant, name)
+		assert.Equal(t, "github-app", grant.App, name)
+		require.NotErrorIs(t, err, apperr.ErrInvalidToken, name)
+	}
 }
 
 // TestCommitIntoAKustomizationThatSubstitutesFromConfigMapsOrSecretsIsRefused:

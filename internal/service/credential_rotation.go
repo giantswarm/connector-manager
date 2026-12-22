@@ -55,7 +55,7 @@ func (s *Service) ReplaceCredential(ctx context.Context, write Write) (_ *Result
 	}
 	objects, err := caller.Dynamic.Resource(connector.GVR).Namespace(write.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
-		return nil, kubeError(err, "list connector credential consumers")
+		return nil, kubeError(ctx, err, "list connector credential consumers")
 	}
 	fields, consumers, err := rotationFields(objects.Items, write.Name)
 	if err != nil {
@@ -89,7 +89,7 @@ func (s *Service) ReplaceCredential(ctx context.Context, write Write) (_ *Result
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("%w: Secret %s is missing from %s", apperr.ErrNotFound, write.Name, write.Namespace)
 		}
-		return nil, kubeError(err, "dry-run the credential update")
+		return nil, kubeError(ctx, err, "dry-run the credential update")
 	}
 
 	var target *gitops.CredentialTarget
@@ -106,7 +106,7 @@ func (s *Service) ReplaceCredential(ctx context.Context, write Write) (_ *Result
 	}
 	user, ok := handler.UserInfoFromContext(ctx)
 	if !ok || user == nil || user.Issuer == "" || user.ID == "" || user.IsOBO() {
-		return nil, fmt.Errorf("%w: entering a credential needs your own sign-in", apperr.ErrAuthRequired)
+		return nil, fmt.Errorf("%w: entering a credential needs your own sign-in", apperr.ErrForbidden)
 	}
 	id, err := credentialRequestID(ctx, user.Issuer, user.ID, write.Name)
 	if err != nil {

@@ -17,7 +17,7 @@ import (
 func refuseOtherCredentialConsumers(ctx context.Context, caller *kube.Clients, namespace, secret string) error {
 	groups, err := caller.Discovery.ServerGroups()
 	if err != nil {
-		return kubeError(err, "discover credential consumer APIs")
+		return kubeError(ctx, err, "discover credential consumer APIs")
 	}
 	for _, group := range groups.Groups {
 		if group.Name != "api.kagent.dev" {
@@ -31,7 +31,7 @@ func refuseOtherCredentialConsumers(ctx context.Context, caller *kube.Clients, n
 					continue
 				}
 				if err != nil {
-					return kubeError(err, "list "+resource+" before replacing the connector credential")
+					return kubeError(ctx, err, "list "+resource+" before replacing the connector credential")
 				}
 				for i := range items.Items {
 					if referencesCredential(&items.Items[i], secret) {

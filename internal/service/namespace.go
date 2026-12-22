@@ -179,7 +179,7 @@ func (s *Service) findPublic(ctx context.Context, caller *kube.Clients, w *Write
 			continue
 		}
 		if err != nil {
-			return nil, kubeError(err, "read connector "+namespace+"/"+name)
+			return nil, kubeError(ctx, err, "read connector "+namespace+"/"+name)
 		}
 		found = append(found, obj)
 	}

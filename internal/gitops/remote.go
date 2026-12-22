@@ -1,17 +1,9 @@
 package gitops
 
 import (
-	"errors"
-
 	"github.com/giantswarm/gitops-commit/forge"
 	"github.com/giantswarm/gitops-commit/forge/github"
 )
-
-// ErrRepositoryUnavailable is a commit whose repository the person's App user
-// token does not reach: the App is not installed on it (or the repository
-// does not exist, or the person cannot see it). The message names the
-// repository and the App to install there.
-var ErrRepositoryUnavailable = errors.New("repository unavailable")
 
 // githubAPI is GitHub's REST API.
 const githubAPI = "https://api.github.com"

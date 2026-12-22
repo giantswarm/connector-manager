@@ -83,7 +83,7 @@ func (f *Factory) Caller(ctx context.Context) (*Clients, error) {
 	}
 	token, ok := idtoken.FromContext(ctx)
 	if !ok {
-		return nil, fmt.Errorf("%w: the call carries no ID token to act as you at the Kubernetes API", apperr.ErrAuthRequired)
+		return nil, fmt.Errorf("%w: the call carries no ID token to act as you at the Kubernetes API", apperr.ErrInvalidToken)
 	}
 	return f.users.ForToken(token)
 }

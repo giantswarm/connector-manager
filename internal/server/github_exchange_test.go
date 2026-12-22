@@ -100,8 +100,8 @@ func TestGitHubExchange(t *testing.T) {
 	for scenario, want := range map[string]expectation{
 		"success":                   {exchanges: 2},
 		"delegated actor":           {sentinel: apperr.ErrForbidden},
-		"missing identity token":    {sentinel: apperr.ErrAuthRequired},
-		"missing verified identity": {sentinel: apperr.ErrAuthRequired},
+		"missing identity token":    {sentinel: apperr.ErrForbidden},
+		"missing verified identity": {sentinel: apperr.ErrForbidden},
 		"no grant":                  {grantRequired: true, exchanges: 1, warned: true},
 		"client refused":            {exchanges: 1, warned: true},
 		"broker error":              {sentinel: apperr.ErrUnavailable, exchanges: 1, warned: true},
@@ -193,7 +193,7 @@ func TestGitHubExchange(t *testing.T) {
 				for _, value := range []string{personToken, "fixture-secret", "fixture-user-grant", "fixture-refresh"} {
 					require.NotContains(t, err.Error(), value)
 				}
-				grant, isGrant := errors.AsType[*gitops.ErrGrantRequired](err)
+				grant, isGrant := errors.AsType[*gitops.GrantRequiredError](err)
 				require.Equal(t, want.grantRequired, isGrant, "%v", err)
 				if isGrant {
 					require.Equal(t, "manager-app", grant.App, "grant_required names the audience")

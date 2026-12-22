@@ -93,13 +93,13 @@ func newGitHubExchange(configuration GitHubExchangeConfig, client *http.Client, 
 	// refuses an IP-literal private endpoint.
 	exchanger := oidc.NewTokenExchangeClientWithOptions(oidc.TokenExchangeClientOptions{HTTPClient: client, Logger: log})
 	grantRequired := func(reason string) error {
-		return &gitops.ErrGrantRequired{App: configuration.Audience, Reason: fmt.Sprintf(reason, configuration.Audience, configuration.Audience)}
+		return &gitops.GrantRequiredError{App: configuration.Audience, Reason: fmt.Sprintf(reason, configuration.Audience, configuration.Audience)}
 	}
 	return func(ctx context.Context) (*gitops.GitHubUserAccessToken, error) {
 		user, ok := handler.UserInfoFromContext(ctx)
 		subjectToken, hasToken := idtoken.FromContext(ctx)
 		if !ok || user == nil || !hasToken {
-			return nil, fmt.Errorf("%w: commit mode needs your verified platform identity to fetch your GitHub authorization", apperr.ErrAuthRequired)
+			return nil, fmt.Errorf("%w: commit mode needs your verified platform identity to fetch your GitHub authorization", apperr.ErrForbidden)
 		}
 		// A delegated call (an actor acting for the user, RFC 8693 4.1) never
 		// receives the user's GitHub user access token.

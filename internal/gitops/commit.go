@@ -29,20 +29,17 @@ import (
 // own kustomization.yaml, the parent's entry).
 const Directory = "connector-manager"
 
-// ErrGrantRequired is a commit the person has not granted the GitHub App
+// GrantRequiredError is a commit the person has not granted the GitHub App
 // for: the call needs their grant of App, which muster keeps. The MCP answer
-// names App so muster turns it into the App's sign-in. It is an
-// apperr.ErrAuthRequired.
-type ErrGrantRequired struct {
+// names App so muster turns it into the App's sign-in.
+type GrantRequiredError struct {
 	// App is the provider App, by muster's name for it.
 	App string
 	// Reason says what the grant is for.
 	Reason string
 }
 
-func (e *ErrGrantRequired) Error() string { return e.Reason }
-
-func (e *ErrGrantRequired) Unwrap() error { return apperr.ErrAuthRequired }
+func (e *GrantRequiredError) Error() string { return e.Reason }
 
 // GitHubUserAccessToken is a GitHub App user access token for one commit,
 // obtained through muster's broker, with the login GET /user answered for it.
@@ -310,7 +307,7 @@ func (c *Committer) Recipients(ctx context.Context, req Request, secret string) 
 		return nil, err
 	}
 	if gh == nil || gh.Token == "" {
-		return nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
+		return nil, c.grantMissing()
 	}
 	remote, err := c.remote(gh.Token)
 	if err != nil {
@@ -348,7 +345,7 @@ func (c *Committer) reach(ctx context.Context, req Request) (location, Remote, *
 		return location{}, nil, nil, err
 	}
 	if gh == nil || gh.Token == "" {
-		return location{}, nil, nil, fmt.Errorf("%w: commit mode opens the pull request with your GitHub authorization, and this call carries none", apperr.ErrAuthRequired)
+		return location{}, nil, nil, c.grantMissing()
 	}
 	remote, err := c.remote(gh.Token)
 	if err != nil {
@@ -360,7 +357,7 @@ func (c *Committer) reach(ctx context.Context, req Request) (location, Remote, *
 	}
 	if !readable {
 		return location{}, nil, nil, fmt.Errorf("%w: the GitHub App you granted in muster as %s does not reach %s, where connector %s/%s goes (GitHub answers 404 for a repository the App is not installed on, or that you cannot see): an owner of %s installs the App on it with contents and pull requests read and write, then call again",
-			ErrRepositoryUnavailable, c.grantApp, loc.Repository, req.Namespace, obj.GetName(), loc.Repository.Owner)
+			apperr.ErrConflict, c.grantApp, loc.Repository, req.Namespace, obj.GetName(), loc.Repository.Owner)
 	}
 	return loc, remote, gh, nil
 }
@@ -582,6 +579,11 @@ func body(req Request, login string, res *Result) string {
 	return b.String()
 }
 
+// grantMissing answers a call that carries no GitHub user access token.
+func (c *Committer) grantMissing() error {
+	return &GrantRequiredError{App: c.grantApp, Reason: fmt.Sprintf("commit mode opens the pull request with your grant of the GitHub App muster keeps as %s, and this call carries none: grant it (core_auth_login app=%s), then call again", c.grantApp, c.grantApp)}
+}
+
 // commitError answers a token GitHub refused with the grant to renew.
 func (c *Committer) commitError(err error) error {
 	auth, ok := errors.AsType[*forge.AuthError](err)
@@ -589,7 +591,7 @@ func (c *Committer) commitError(err error) error {
 		return err
 	}
 	if auth.Status == http.StatusUnauthorized {
-		return &ErrGrantRequired{App: c.grantApp, Reason: fmt.Sprintf("GitHub refused your grant of the GitHub App you granted in muster as %s on %s (status %d): grant it again (core_auth_login app=%s), then call again", c.grantApp, auth.Op, auth.Status, c.grantApp)}
+		return &GrantRequiredError{App: c.grantApp, Reason: fmt.Sprintf("GitHub refused your grant of the GitHub App you granted in muster as %s on %s (status %d): grant it again (core_auth_login app=%s), then call again", c.grantApp, auth.Op, auth.Status, c.grantApp)}
 	}
 	return fmt.Errorf("%w: GitHub refused your grant on %s (status %d): the GitHub App you granted in muster as %s must be installed on the repository and your account must be allowed to push to it", apperr.ErrForbidden, auth.Op, auth.Status, c.grantApp)
 }
