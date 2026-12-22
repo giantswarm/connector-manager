@@ -12,7 +12,7 @@ The author of the connectors muster serves (muster MCPServers), as the person wh
 
 | Repository | Name | Version |
 |------------|------|---------|
-| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.1 |
+| oci://gsoci.azurecr.io/charts/giantswarm | helm-mcp-lib | 0.14.2 |
 
 ## Values
 
