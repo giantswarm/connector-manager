@@ -12,7 +12,7 @@ require (
 	github.com/giantswarm/mcp-toolkit/k8s v0.9.0
 	github.com/giantswarm/mcp-toolkit/openapi v0.1.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.3.0
-	github.com/giantswarm/muster/v5 v5.79.0
+	github.com/giantswarm/muster/v5 v5.80.1
 	// The commit of organization-operator's v2.3.0 tag: its module path has no /v2.
 	github.com/giantswarm/organization-operator v1.6.5-0.20261221094946-0b3f84ef2d17
 	github.com/mark3labs/mcp-go v1.10.0
