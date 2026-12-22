@@ -423,17 +423,40 @@ func holding(raw []byte, obj *unstructured.Unstructured, targetNamespace string)
 	}
 }
 
+// refusePlatformServer refuses the change of a connector whose file, raw,
+// makes it a Platform server: git may label it before Flux applied the label.
+// What raw holds otherwise is holding's to check.
+func refusePlatformServer(raw []byte, req Request) error {
+	decoder := utilyaml.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
+	for {
+		var content map[string]any
+		if decoder.Decode(&content) != nil {
+			return nil
+		}
+		obj := &unstructured.Unstructured{Object: content}
+		if obj.GetKind() != connector.Kind || obj.GetName() != req.object().GetName() {
+			continue
+		}
+		// The file may leave the namespace to its Kustomization.
+		obj.SetNamespace(req.Namespace)
+		if err := connector.RefusePlatformServer(obj); err != nil {
+			return err
+		}
+	}
+}
+
 // inDirectory is the content of the connector's file at ref of the base
 // branch, nil when there is none. It refuses a change of a connector Flux
 // applies from a file outside connector-manager's directory (a second file
-// would fail the Kustomization's build on the duplicate), and a removal of one
+// would fail the Kustomization's build on the duplicate), a change of a
+// Platform server (refusePlatformServer), and a removal of one
 // that is in no file of the directory: written live, it is removed in mode
 // apply.
 func (c *Committer) inDirectory(ctx context.Context, remote Remote, loc location, req Request, ref, file string) ([]byte, error) {
 	raw, err := remote.ReadFile(ctx, loc.Repository, ref, file)
 	switch {
 	case err == nil && raw != nil:
-		return raw, nil
+		return raw, refusePlatformServer(raw, req)
 	case err != nil && !errors.Is(err, forge.ErrFileNotFound):
 		return nil, c.commitError(err)
 	}

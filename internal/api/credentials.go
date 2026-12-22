@@ -59,7 +59,8 @@ type credentialTools struct {
 // value is saved, the operation is found again from the server's own
 // records, and the write lands; no notifications/elicitation/complete is
 // sent. A 2026-07-28 retry that answers decline or cancel ends the call
-// before fn runs: nothing is written, also when the value is saved.
+// before fn runs: nothing is written, also when the value is saved or the
+// requestState lapsed.
 func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*service.Result, error)) mcpserver.ToolHandlerFunc {
 	write := func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if value, present := req.GetArguments()[argRequestID]; present {
