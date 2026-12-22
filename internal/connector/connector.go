@@ -18,6 +18,7 @@ import (
 
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
 	musterv1alpha1 "github.com/giantswarm/muster/v5/pkg/apis/muster/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -328,6 +329,19 @@ func WithHeadersHidden(obj *unstructured.Unstructured) *unstructured.Unstructure
 		_ = unstructured.SetNestedMap(out.Object, headers, "spec", "headers")
 	}
 	return out
+}
+
+// EqualExceptStatus reports whether a and b, two reads of a connector, hold
+// the same but for the status and what the API server sets with every write.
+func EqualExceptStatus(a, b *unstructured.Unstructured) bool {
+	written := func(obj *unstructured.Unstructured) map[string]any {
+		out := obj.DeepCopy()
+		delete(out.Object, "status")
+		out.SetResourceVersion("")
+		out.SetManagedFields(nil)
+		return out.Object
+	}
+	return equality.Semantic.DeepEqual(written(a), written(b))
 }
 
 // ForGit is obj as a file in git holds it: kind, identity, the labels and

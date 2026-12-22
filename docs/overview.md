@@ -111,7 +111,8 @@ the API server fills in. A value is entered only on credential-api's page, never
    `requestState` sealed for the person and the OAuth client by the key mcp-oauth derives from this
    server's own `OAUTH_ENCRYPTION_KEY`. The client sends that `requestState` back with its answer
    on the repeated call; a declined or cancelled page ends the call without a write, also when
-   the person saved the value: no connector is written and no pull request opens. The page must be an https URL. A 2025-11-25 client that
+   the person saved the value or the `requestState` lapsed: no connector is written and no pull
+   request opens. The page must be an https URL. A 2025-11-25 client that
    declared URL elicitation gets `-32042 URLElicitationRequiredError` with a random `elicitationId`.
    No `notifications/elicitation/complete` is sent (a MAY in 2025-11-25, removed in 2026-07-28):
    the client repeats the call once the person is done. Any other client gets the library's
@@ -243,7 +244,8 @@ is part of the opaque value, inside the quotes: it is not RFC 9110's weak form `
 
 Every change of a stored connector writes the object it read, with that read's
 `resourceVersion`, so a write made by someone else in between is refused with `conflict`, never
-overwritten.
+overwritten. A new status is no such write: muster reports it at any time, so while nothing else
+changed the write is made again at the new `resourceVersion`.
 
 ## Apply and commit
 

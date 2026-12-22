@@ -113,8 +113,8 @@ func (s *Service) existing(ctx context.Context, caller *kube.Clients, w *Write, 
 		if err != nil {
 			return nil, err
 		}
-		if connector.IsPlatformServer(stored) {
-			return nil, notConnector(stored)
+		if err := connector.RefusePlatformServer(stored); err != nil {
+			return nil, err
 		}
 		return stored, nil
 	}
@@ -127,8 +127,8 @@ func (s *Service) existing(ctx context.Context, caller *kube.Clients, w *Write, 
 	}
 	stored := found[0]
 	w.Namespace = stored.GetNamespace()
-	if connector.IsPlatformServer(stored) {
-		return nil, notConnector(stored)
+	if err := connector.RefusePlatformServer(stored); err != nil {
+		return nil, err
 	}
 	return stored, s.authorize(ctx, caller, w.Namespace, w.Name, verbs...)
 }
@@ -150,12 +150,6 @@ func (s *Service) missingPublic(ctx context.Context, caller *kube.Clients, w *Wr
 	}
 	w.Namespace = namespaces[0]
 	return refusal(namespaces[0], verbs)
-}
-
-// notConnector answers a call on a Platform server.
-func notConnector(obj *unstructured.Unstructured) error {
-	return fmt.Errorf("%w: %s/%s is a Platform server (label %s), not a connector: connector-manager neither shows nor changes it",
-		apperr.ErrNotFound, obj.GetNamespace(), obj.GetName(), connector.ToolGroupLabel)
 }
 
 // findPublic reads w's name in every namespace of the Public connectors, as the

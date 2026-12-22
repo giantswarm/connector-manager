@@ -16,6 +16,9 @@ import (
 
 	"github.com/giantswarm/credential-api/client"
 	"github.com/giantswarm/gitops-commit/sopsenc"
+	"github.com/giantswarm/mcp-oauth/providers"
+	"github.com/giantswarm/mcp-toolkit/urlelicitation"
+	"github.com/giantswarm/mcp-toolkit/urlelicitation/mcpgo"
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
@@ -25,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/giantswarm/connector-manager/internal/buildinfo"
 	"github.com/giantswarm/connector-manager/internal/service"
 )
 
@@ -170,6 +174,20 @@ func (f *fakeCredentialAPI) save(t *testing.T, user, id string, opts saveOptions
 	}
 	return name
 }
+
+// lapsedSealer finds every requestState lapsed.
+type lapsedSealer struct {
+	urlelicitation.Sealer[*providers.UserInfo]
+}
+
+func (lapsedSealer) Open(*providers.UserInfo, string, string) ([]byte, error) {
+	return nil, lapsedError{}
+}
+
+type lapsedError struct{}
+
+func (lapsedError) Error() string { return "the state lapsed" }
+func (lapsedError) Expired() bool { return true }
 
 func writeFake(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -537,6 +555,24 @@ func TestEnvtestCredentialElicitation(t *testing.T) {
 					text := refusal["content"].([]any)[0].(map[string]any)["text"]
 					assert.Contains(t, text, "nothing was done")
 					assert.Contains(t, text, "Do not retry unless the person asks to")
+					h.assertAbsent(row.namespace, name)
+					assert.Len(t, h.remote.PullRequests(), pullRequests, "no pull request")
+				}
+
+				// A state that lapsed: the middleware runs the call as a
+				// first one.
+				elicitor, err := mcpgo.New(lapsedSealer{})
+				require.NoError(t, err)
+				lapsing := NewMCPServer(h.svc, buildinfo.Info{Version: "test"}, WithElicitor(elicitor))
+				for _, action := range []string{"cancel", "decline"} {
+					answered := modernMeta(true)
+					answered["inputResponses"] = map[string]any{credentialInput: map[string]any{"action": action}}
+					answered["requestState"] = result["requestState"]
+					response = h.on(lapsing).rawCall(h.as(row.user), toolCall(ToolCreateConnector, args, answered))
+					require.Nil(t, response["error"], response)
+					refusal := response["result"].(map[string]any)
+					require.Equal(t, true, refusal["isError"], response)
+					assert.Contains(t, refusal["content"].([]any)[0].(map[string]any)["text"], "nothing was written")
 					h.assertAbsent(row.namespace, name)
 					assert.Len(t, h.remote.PullRequests(), pullRequests, "no pull request")
 				}

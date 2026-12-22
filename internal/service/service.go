@@ -36,6 +36,8 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/authorization/authorizer"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/util/retry"
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/connector"
@@ -497,8 +499,9 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	// resourceVersion, and a delete carries both as preconditions: a change
 	// made after it, a Platform server's label among them, is a conflict,
 	// and a connector deleted and created again under the name in between
-	// is not changed. etag (or ifMatch, its older name) also refuses one made
-	// since the caller's own read.
+	// is not changed. A new status alone is no conflict
+	// (retryStatusConflict). etag (or ifMatch, its older name) also refuses a
+	// change made since the caller's own read.
 	if err := checkETag(*w, stored); err != nil {
 		return nil, err
 	}
@@ -514,8 +517,10 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	request := gitops.Request{Namespace: w.Namespace, Applied: applied, Verb: verb, Tool: tool,
 		Summary: fmt.Sprintf("%s connector %s/%s", title, w.Namespace, w.Name)}
 	if change == nil {
-		uid, version := stored.GetUID(), stored.GetResourceVersion()
-		if err := resource.Delete(ctx, w.Name, metav1.DeleteOptions{DryRun: s.dryRun(*w), Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}}); err != nil {
+		uid := stored.GetUID()
+		if err := retryStatusConflict(ctx, resource, stored, func(version string) error {
+			return resource.Delete(ctx, w.Name, metav1.DeleteOptions{DryRun: s.dryRun(*w), Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
+		}); err != nil {
 			return nil, kubeError(err, "delete connector "+w.Namespace+"/"+w.Name)
 		}
 		if w.Mode == ModeCommit {
@@ -578,8 +583,12 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	case inGit != nil:
 		what += " as its file in git holds it"
 	}
-	written, err := resource.Update(ctx, check, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
-	if err != nil {
+	var written *unstructured.Unstructured
+	if err := retryStatusConflict(ctx, resource, stored, func(version string) (err error) {
+		check.SetResourceVersion(version)
+		written, err = resource.Update(ctx, check, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
+		return err
+	}); err != nil {
 		return nil, kubeError(err, what)
 	}
 	if w.Mode == ModeCommit {
@@ -592,6 +601,28 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 	}
 	res, err := s.applied(*w, written)
 	return withCredential(res, credential), err
+}
+
+// retryStatusConflict calls write, a write of the connector read as stored,
+// with the resourceVersion it is made at. muster reports a connector's status
+// at any time, which moves the resourceVersion: on a conflict the connector is
+// read again and, while nothing but the status changed, write is called at the
+// new version. Every check made on stored holds for it. Any other change stays
+// the conflict.
+func retryStatusConflict(ctx context.Context, resource dynamic.ResourceInterface, stored *unstructured.Unstructured, write func(resourceVersion string) error) error {
+	version, statusChanged := stored.GetResourceVersion(), false
+	return retry.OnError(retry.DefaultRetry, func(error) bool { return statusChanged }, func() error {
+		statusChanged = false
+		err := write(version)
+		if !apierrors.IsConflict(err) {
+			return err
+		}
+		current, readErr := resource.Get(ctx, stored.GetName(), metav1.GetOptions{})
+		if readErr == nil && connector.EqualExceptStatus(stored, current) {
+			version, statusChanged = current.GetResourceVersion(), true
+		}
+		return err
+	})
 }
 
 // substitutesVariables reports whether obj's spec holds a variable, ${...},

@@ -59,9 +59,13 @@ type credentialTools struct {
 // value is saved, the operation is found again from the server's own
 // records, and the write lands; no notifications/elicitation/complete is
 // sent. A 2026-07-28 retry that answers decline or cancel ends the call
-// before fn runs: nothing is written, also when the value is saved.
+// before fn runs: nothing is written, also when the value is saved or the
+// requestState lapsed (refusedCredential).
 func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*service.Result, error)) mcpserver.ToolHandlerFunc {
 	write := func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if refusedCredential(req) {
+			return mcp.NewToolResultError("You declined or cancelled the credential page, so nothing was written. Do not retry unless the person asks to."), nil
+		}
 		if value, present := req.GetArguments()[argRequestID]; present {
 			requestID, valid := value.(string)
 			if !valid || requestID == "" || len(requestID) > 128 {
@@ -108,6 +112,19 @@ func (c *credentialTools) run(fn func(context.Context, mcp.CallToolRequest) (*se
 			}
 			return required.message, required.url, true
 		})(write)
+}
+
+// refusedCredential reports whether req answers credential-api's page with
+// decline or cancel. The middleware ends a retry whose requestState it can
+// open, and runs one whose state lapsed as a first call, without its answer. A
+// refusal can only stop the write, so it counts without a valid state.
+func refusedCredential(req mcp.CallToolRequest) bool {
+	response, ok := req.Params.InputResponses[credentialInput]
+	if !ok || response.DecodeFor(mcp.MethodElicitationCreate) != nil || response.Elicitation == nil {
+		return false
+	}
+	action := response.Elicitation.Action
+	return action == mcp.ElicitationResponseActionDecline || action == mcp.ElicitationResponseActionCancel
 }
 
 // errCredentialInputRequired is a write whose credential waits on

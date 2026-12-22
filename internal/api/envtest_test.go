@@ -125,6 +125,9 @@ type harness struct {
 	remote  *forgetest.Remote
 	clients envClients
 	logs    *bytes.Buffer
+	// beforeWrite, when set, runs before each update or delete of a connector
+	// that a caller sends to the API server.
+	beforeWrite func()
 	// recipient is the age recipient the gitops repository's .sops.yaml
 	// names for its secret files, of a key pair made per run.
 	recipient string
@@ -371,6 +374,90 @@ func TestEnvtestConnectors(t *testing.T) {
 		assert.True(t, strings.HasPrefix(text, "invalid_request: suspend connector agent-platform/broken as its file in git holds it: "), text)
 		assert.Contains(t, text, "urll")
 		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+	})
+
+	t.Run("a connector its file in git makes a Platform server is refused in mode commit before Flux applied the label, as a live Platform server is", func(t *testing.T) {
+		before := len(h.remote.PullRequests())
+		for tool, args := range map[string]map[string]any{
+			ToolUpdateConnector:      {"spec": plainSpec()},
+			ToolSuspendConnector:     {},
+			ToolRestartConnector:     {},
+			ToolSetConnectorApproval: {"approval": map[string]any{"rule": "Ask"}},
+			ToolDeleteConnector:      {},
+		} {
+			for _, dryRun := range []bool{true, false} {
+				text, isErr := h.tool("editor", tool, withArg(withArg(withArg(args, "name", "promoted"), "mode", service.ModeCommit), "dryRun", dryRun))
+				require.True(t, isErr, "%s: %s", tool, text)
+				assert.Equal(t, "not_found: agent-platform/promoted is a Platform server (label "+connector.ToolGroupLabel+"), not a connector: connector-manager neither shows nor changes it", text, tool)
+			}
+		}
+		assert.Len(t, h.remote.PullRequests(), before, "no pull request")
+	})
+
+	t.Run("a write that meets a new status is made again, and one that meets another change is a conflict", func(t *testing.T) {
+		defer func() { h.beforeWrite = nil }()
+		connectors := h.admin.Resource(connector.GVR).Namespace(platformNS)
+		count := int64(0)
+		newStatus := func(name string) func() {
+			return func() {
+				h.beforeWrite = nil
+				count++
+				obj := h.get(platformNS, name)
+				obj.Object["status"] = map[string]any{"restartCount": count}
+				_, err := connectors.UpdateStatus(h.ctx, obj, metav1.UpdateOptions{})
+				require.NoError(t, err)
+			}
+		}
+		text, isErr := h.tool("editor", ToolCreateConnector, map[string]any{"name": "reported", "spec": plainSpec(), "preset": "ask-all"})
+		require.False(t, isErr, text)
+
+		for tool, args := range map[string]map[string]any{
+			ToolUpdateConnector:      {"spec": map[string]any{"description": "changed"}, "etag": h.connector("reported").ETag},
+			ToolSetConnectorApproval: {"approval": map[string]any{"rule": "Block"}},
+		} {
+			h.beforeWrite = newStatus("reported")
+			text, isErr = h.tool("editor", tool, withArg(args, "name", "reported"))
+			require.False(t, isErr, "%s: %s", tool, text)
+			require.Nil(t, h.beforeWrite, "the status changed before the write")
+			if tool == ToolUpdateConnector {
+				continue
+			}
+			assert.Equal(t, map[string]any{"rule": "Block"}, h.approval(platformNS, "reported"))
+		}
+		assert.Equal(t, "changed", nested(t, h.get(platformNS, "reported"), "spec", "description"))
+		assert.Equal(t, count, nested(t, h.get(platformNS, "reported"), "status", "restartCount"), "the status stays muster's")
+
+		for name, change := range map[string]func(*unstructured.Unstructured){
+			"spec": func(obj *unstructured.Unstructured) {
+				obj.Object["spec"].(map[string]any)["url"] = "https://theirs.example.com/mcp"
+			},
+			"label": func(obj *unstructured.Unstructured) {
+				obj.SetLabels(map[string]string{connector.ToolGroupLabel: "docs"})
+			},
+		} {
+			for _, tool := range []string{ToolSuspendConnector, ToolDeleteConnector} {
+				obj := connectorObject(platformNS, "contested", plainSpec())
+				_, err := connectors.Create(h.ctx, obj, metav1.CreateOptions{})
+				require.NoError(t, err)
+				h.beforeWrite = func() {
+					h.beforeWrite = nil
+					theirs := h.get(platformNS, "contested")
+					change(theirs)
+					_, err := connectors.Update(h.ctx, theirs, metav1.UpdateOptions{})
+					require.NoError(t, err)
+				}
+				text, isErr = h.tool("editor", tool, map[string]any{"name": "contested"})
+				require.True(t, isErr, "%s after a new %s: %s", tool, name, text)
+				assert.True(t, strings.HasPrefix(text, "conflict: "), text)
+				assert.Equal(t, false, nested(t, h.get(platformNS, "contested"), "spec", "suspended"), "nothing was written")
+				require.NoError(t, connectors.Delete(h.ctx, "contested", metav1.DeleteOptions{}))
+			}
+		}
+
+		h.beforeWrite = newStatus("reported")
+		text, isErr = h.tool("editor", ToolDeleteConnector, map[string]any{"name": "reported"})
+		require.False(t, isErr, text)
+		h.assertAbsent(platformNS, "reported")
 	})
 
 	t.Run("a placeholder Flux fills in stays in the pull request, and the change is checked on the live connector", func(t *testing.T) {
@@ -1155,7 +1242,9 @@ func newHarness(t *testing.T) *harness {
 	} {
 		user, err := env.AddUser(envtest.User{Name: name, Groups: groups}, cfg)
 		require.NoError(t, err)
-		clients.users[name] = clientsOf(t, user.Config())
+		config := user.Config()
+		config.Wrap(func(next http.RoundTripper) http.RoundTripper { return connectorWrites{h: h, next: next} })
+		clients.users[name] = clientsOf(t, config)
 	}
 	clients.own = clients.users["connector-manager"]
 	h.clients = clients
@@ -1168,7 +1257,7 @@ func newHarness(t *testing.T) *harness {
 		".sops.yaml":                  []byte("creation_rules:\n  - path_regex: .*(secret|credential).*\n    encrypted_regex: ^(data|stringData)$\n    age: " + h.recipient + "\n"),
 		"platform/kustomization.yaml": []byte("resources:\n  - connector-manager\n"),
 		"platform/connector-manager/kustomization.yaml": []byte("resources:\n  - agent-platform.git-managed.yaml\n  - agent-platform.git-secrets.yaml\n" +
-			"  - agent-platform.drifted.yaml\n  - agent-platform.misfiled.yaml\n  - agent-platform.doubled.yaml\n  - agent-platform.broken.yaml\n  - agent-platform.templated.yaml\n" +
+			"  - agent-platform.drifted.yaml\n  - agent-platform.misfiled.yaml\n  - agent-platform.doubled.yaml\n  - agent-platform.broken.yaml\n  - agent-platform.templated.yaml\n  - agent-platform.promoted.yaml\n" +
 			"  - org-git.ledger.yaml\n"),
 		"platform/connector-manager/agent-platform.git-managed.yaml": []byte(inGit("git-managed", "https://git.example.com/mcp")),
 		// A secret file's path by its name, written before gitops-commit
@@ -1185,6 +1274,9 @@ func newHarness(t *testing.T) *harness {
 		// spec.postBuild.substitute fills in.
 		"platform/connector-manager/agent-platform.broken.yaml":    []byte(inGit("broken", "https://broken.example.com/mcp") + "  urll: typo\n"),
 		"platform/connector-manager/agent-platform.templated.yaml": []byte(inGit("templated", "${TEMPLATED_URL}")),
+		// A Platform server since this file got the label, which Flux has not
+		// applied yet.
+		"platform/connector-manager/agent-platform.promoted.yaml": []byte(strings.Replace(inGit("promoted", "https://promoted.example.com/mcp"), "\nspec:", "\n  labels:\n    "+connector.ToolGroupLabel+": docs\nspec:", 1)),
 		// A connector of an organization, whose key a person enters.
 		"platform/connector-manager/org-git.ledger.yaml": []byte(strings.Replace(inGit("ledger", "https://ledger.example.com/mcp"), "namespace: "+platformNS, "namespace: "+gitOrgNS, 1)),
 		// The directory of the Kustomization pinned, which sets
@@ -1229,6 +1321,13 @@ func (h *harness) with(cfg service.Config) *harness {
 	return &other
 }
 
+// on is h with the tools of server.
+func (h *harness) on(server *mcpserver.MCPServer) *harness {
+	other := *h
+	other.mcp = server
+	return &other
+}
+
 // changedOver is h on an installation whose Change-over is on: new Public
 // connectors go to the Platform public namespace.
 func (h *harness) changedOver() *harness {
@@ -1250,6 +1349,20 @@ func newTestElicitor(t *testing.T) *Elicitor {
 	elicitor, err := mcpgo.New(sealer)
 	require.NoError(t, err)
 	return elicitor
+}
+
+// connectorWrites runs the harness's beforeWrite between a tool's read of a
+// connector and its write.
+type connectorWrites struct {
+	h    *harness
+	next http.RoundTripper
+}
+
+func (c connectorWrites) RoundTrip(r *http.Request) (*http.Response, error) {
+	if c.h.beforeWrite != nil && (r.Method == http.MethodPut || r.Method == http.MethodDelete) && strings.Contains(r.URL.Path, "/"+connector.GVR.Resource+"/") {
+		c.h.beforeWrite()
+	}
+	return c.next.RoundTrip(r)
 }
 
 func clientsOf(t *testing.T, cfg *rest.Config) *kube.Clients {
@@ -1409,6 +1522,7 @@ func (h *harness) seedCluster() {
 			map[string]any{"id": platformNS + "_doubled_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 			map[string]any{"id": platformNS + "_broken_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 			map[string]any{"id": platformNS + "_templated_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
+			map[string]any{"id": platformNS + "_promoted_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 			map[string]any{"id": gitOrgNS + "_ledger_" + connector.GVR.Group + "_MCPServer", "v": "v1alpha1"},
 		}}},
 	})
@@ -1540,11 +1654,11 @@ func (h *harness) seedCluster() {
 	// Connectors labelled by the Kustomizations of the resolver's other
 	// answers; unlisted carries flux's labels, which flux does not list, and
 	// orphan those of a Kustomization that is gone. flux lists drifted,
-	// misfiled, doubled, broken and templated, and pinned lists pinned, whose
+	// misfiled, doubled, broken, templated and promoted, and pinned lists pinned, whose
 	// files in git differ from them.
 	for name, kustomization := range map[string]string{
 		"elsewhere": "apps", "pending": "pending", "from-oci": "oci", "tagged": "tagged", "hosted": "hosted", "moved": "moving", "remote-listed": "remote", "unlisted": "flux", "orphan": "removed",
-		"drifted": "flux", "misfiled": "flux", "doubled": "flux", "broken": "flux", "templated": "flux", "pinned": "pinned",
+		"drifted": "flux", "misfiled": "flux", "doubled": "flux", "broken": "flux", "templated": "flux", "promoted": "flux", "pinned": "pinned",
 	} {
 		h.apply(connector.GVR, platformNS, map[string]any{
 			"metadata": map[string]any{"name": name, "labels": fluxLabels(kustomization)},
