@@ -28,6 +28,7 @@ var (
 	ErrUnsupported = errors.New("unsupported")
 	// ErrUnavailable is a dependency that does not answer.
 	ErrUnavailable = errors.New("unavailable")
-	// ErrAuthRequired is a call without the credential it needs.
-	ErrAuthRequired = errors.New("authentication required")
+	// ErrInvalidToken is the caller's own token, missing or refused: a new
+	// one fixes it. No other missing or refused credential is one.
+	ErrInvalidToken = errors.New("invalid token")
 )

@@ -11,6 +11,7 @@ import (
 
 	brandmcpgo "github.com/giantswarm/mcp-toolkit/brand/mcpgo"
 	toolkitk8s "github.com/giantswarm/mcp-toolkit/k8s"
+	problems "github.com/giantswarm/mcp-toolkit/problem"
 	tooldescmcpgo "github.com/giantswarm/mcp-toolkit/tooldesc/mcpgo"
 	"github.com/giantswarm/mcp-toolkit/toolpolicy"
 	policymcpgo "github.com/giantswarm/mcp-toolkit/toolpolicy/mcpgo"
@@ -543,15 +544,15 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 // carries {"status": "grant_required", "apps": [<app>]} as structured
 // content, which muster answers with the App's sign-in.
 func errResult(err error) *mcp.CallToolResult {
-	if grant, ok := errors.AsType[*gitops.ErrGrantRequired](err); ok {
-		structured := map[string]any{"status": statusGrantRequired, "apps": []string{grant.App}, "message": grant.Reason}
-		res := mcp.NewToolResultError(statusGrantRequired + ": " + grant.Reason)
+	if grant, ok := errors.AsType[*gitops.GrantRequiredError](err); ok {
+		structured := map[string]any{"status": problems.GrantRequired.Code, "apps": []string{grant.App}, "message": grant.Reason}
+		res := mcp.NewToolResultError(problems.GrantRequired.Code + ": " + grant.Reason)
 		if data, err := json.Marshal(structured); err == nil {
 			res.Content = append(res.Content, mcp.NewTextContent(string(data)))
 		}
 		res.StructuredContent = structured
 		return res
 	}
-	status, code := statusFor(err)
-	return mcp.NewToolResultError(code + ": " + publicMessage(err, status, code))
+	t := classify(err)
+	return mcp.NewToolResultError(t.Code + ": " + publicMessage(err, t))
 }

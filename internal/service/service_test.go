@@ -22,6 +22,7 @@ import (
 
 	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/connector"
+	"github.com/giantswarm/connector-manager/internal/idtoken"
 	"github.com/giantswarm/connector-manager/internal/kube"
 )
 
@@ -30,7 +31,7 @@ import (
 // the reason, whether the API server refuses the field (strict field
 // validation) or drops it.
 func TestAnOldMCPServerCRDFailsAnApprovalWriteSayingWhy(t *testing.T) {
-	refused := kubeError(apierrors.NewBadRequest(`strict decoding error: unknown field "spec.approval"`), "create connector agent-platform/docs")
+	refused := kubeError(t.Context(), apierrors.NewBadRequest(`strict decoding error: unknown field "spec.approval"`), "create connector agent-platform/docs")
 	require.True(t, errors.Is(refused, apperr.ErrInvalid), refused)
 	assert.Contains(t, refused.Error(), "does not know spec.approval (muster before tool approval); muster must be upgraded first")
 
@@ -117,8 +118,19 @@ func TestAFailedAccessReviewLeavesItsPermissionOut(t *testing.T) {
 		}
 		return authorizationv1.SubjectAccessReviewStatus{Allowed: true}, nil
 	}, docs), Config{MusterNamespace: "agent-platform"}, nil)
-	_, err = refused.List(t.Context(), organization.Owner{})
-	assert.True(t, errors.Is(err, apperr.ErrAuthRequired), err)
-	_, err = refused.Get(t.Context(), organization.Owner{}, "docs")
-	assert.True(t, errors.Is(err, apperr.ErrAuthRequired), err)
+	asCaller := idtoken.ContextWith(t.Context(), "id-token")
+	_, err = refused.List(asCaller, organization.Owner{})
+	assert.True(t, errors.Is(err, apperr.ErrInvalidToken), err)
+	_, err = refused.Get(asCaller, organization.Owner{}, "docs")
+	assert.True(t, errors.Is(err, apperr.ErrInvalidToken), err)
+}
+
+// TestARefusedTokenIsTheCallersOnlyWhenTheCallCarriesIt: a caller renews
+// their token on ErrInvalidToken, which cannot fix connector-manager's own.
+func TestARefusedTokenIsTheCallersOnlyWhenTheCallCarriesIt(t *testing.T) {
+	refused := apierrors.NewUnauthorized("token expired")
+	require.ErrorIs(t, kubeError(idtoken.ContextWith(t.Context(), "id-token"), refused, "list connectors"), apperr.ErrInvalidToken)
+	own := kubeError(t.Context(), refused, "list connectors")
+	require.ErrorIs(t, own, apperr.ErrUnavailable)
+	require.NotErrorIs(t, own, apperr.ErrInvalidToken)
 }

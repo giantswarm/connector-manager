@@ -195,7 +195,7 @@ func hasStatus(status client.Status, conditionType, value string) bool {
 func (s *Service) credentialRequest(ctx context.Context, w Write, ref connector.NewSecret, generateName string, view *CredentialResult, req gitops.Request, desired *unstructured.Unstructured) (client.Request, error) {
 	user, ok := handler.UserInfoFromContext(ctx)
 	if !ok || user == nil || user.Issuer == "" || user.ID == "" || user.IsOBO() {
-		return client.Request{}, fmt.Errorf("%w: entering a credential needs your own sign-in; nothing was written", apperr.ErrAuthRequired)
+		return client.Request{}, fmt.Errorf("%w: entering a credential needs your own sign-in; nothing was written", apperr.ErrForbidden)
 	}
 	requestID, err := credentialRequestID(ctx, user.Issuer, user.ID, generateName)
 	if err != nil {
@@ -228,7 +228,7 @@ func (s *Service) credentialRequest(ctx context.Context, w Write, ref connector.
 func credentialRequestID(ctx context.Context, issuer, subject, generateName string) (string, error) {
 	binding, ok := ctx.Value(requestKey{}).(requestBinding)
 	if !ok || binding.clientID == "" {
-		return "", fmt.Errorf("%w: entering a credential needs an authenticated OAuth client; nothing was written", apperr.ErrAuthRequired)
+		return "", fmt.Errorf("%w: entering a credential needs an authenticated OAuth client; nothing was written", apperr.ErrForbidden)
 	}
 	raw, err := json.Marshal([]string{issuer, subject, binding.clientID, binding.tool, binding.arguments, generateName})
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *Service) dryRunSecret(ctx context.Context, caller *kube.Clients, namesp
 	case apierrors.IsForbidden(err):
 		return fmt.Errorf("%w: entering %s needs an organization admin: you may not create Secrets in namespace %s, so no page was opened and nothing was written", apperr.ErrForbidden, valueWords(ref), namespace)
 	}
-	return kubeError(err, "create a Secret in "+namespace)
+	return kubeError(ctx, err, "create a Secret in "+namespace)
 }
 
 // dryRunConnector is the connector's write as the person, a dry run: the
@@ -351,7 +351,7 @@ func (s *Service) dryRunConnector(ctx context.Context, caller *kube.Clients, w W
 		admitted, err = resource.Update(ctx, desired, metav1.UpdateOptions{DryRun: dryRun, FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	}
 	if err != nil {
-		return nil, kubeError(err, "write connector "+w.Namespace+"/"+w.Name)
+		return nil, kubeError(ctx, err, "write connector "+w.Namespace+"/"+w.Name)
 	}
 	return admitted, nil
 }

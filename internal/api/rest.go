@@ -602,9 +602,9 @@ const apiDescription = "Connector management for the Giant Swarm Agent Platform.
 	"(one that is not git, or a GitRepository that follows no branch) answers `409 gitops_owned`, naming the cause.\n" +
 	"- `commit` runs the same check as you (a server-side dry run), then opens a pull request as you in the repository Flux applies the connector, " +
 	"or its namespace, from. The target comes from Flux only.\n\n" +
-	"A refusal or a failure is an RFC 9457 problem whose `error` member carries a stable code: `invalid_request` (400; 422 for a body member " +
-	"the route does not take), `auth_required` (401), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409), " +
-	"`precondition_failed` and `repository_unavailable` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), " +
+	"A refusal or a failure is an RFC 9457 problem with a stable `code`: `invalid_request` (400; 422 for a body member " +
+	"the route does not take), `invalid_token` (401: only your own token, so get a new one), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409, also for a repository the GitHub App does not reach), " +
+	"`precondition_failed` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), " +
 	"`timeout` (504), `internal_error` (500).\n\n" +
 	"The same operations are MCP tools on a listener of their own (through muster, `x_<server>_<tool>`; tool names in `x-mcp-tool`). " +
 	"The answers are the same JSON."

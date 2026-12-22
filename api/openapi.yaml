@@ -286,26 +286,6 @@ components:
         - url
         - message
       type: object
-    ErrorDetail:
-      additionalProperties: false
-      properties:
-        apps:
-          description: With grant_required, muster's names of the provider Apps to grant
-          items:
-            type: string
-          type:
-            - array
-            - "null"
-        code:
-          description: "Stable error code clients switch on: invalid_request, forbidden, grant_required, not_found, ..."
-          type: string
-        message:
-          description: What failed, without upstream details
-          type: string
-      required:
-        - code
-        - message
-      type: object
     ListPermissions:
       additionalProperties: false
       properties:
@@ -326,26 +306,34 @@ components:
     Problem:
       additionalProperties: false
       properties:
+        apps:
+          description: With grant_required, muster's names of the provider Apps to grant
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        code:
+          description: "Stable error code clients switch on: invalid_request, forbidden, grant_required, not_found, ..."
+          type: string
         detail:
           description: What failed, without upstream details
           type: string
-        error:
-          $ref: "#/components/schemas/ErrorDetail"
         status:
           description: HTTP status code
           format: int64
           type: integer
         title:
-          description: The HTTP status's text
+          description: The problem type's summary, or with about:blank the HTTP status's text
           type: string
         type:
-          description: about:blank
+          description: The problem type's documentation, or about:blank when the status says it all
           type: string
       required:
         - type
         - title
         - status
-        - error
+        - code
       type: object
     Result:
       additionalProperties: false
@@ -457,7 +445,7 @@ info:
     - `apply` (default) writes live, as you. A connector managed in git (a Flux Kustomization that applies to this cluster, with no `spec.kubeConfig`, and whose inventory lists it) answers `409 gitops_owned`, pointing at mode commit. Labels of a Kustomization that has recorded no inventory yet also answer `409 gitops_owned`: call again once Flux applied it. A connector that Flux applies from a source that gives no commit target (one that is not git, or a GitRepository that follows no branch) answers `409 gitops_owned`, naming the cause.
     - `commit` runs the same check as you (a server-side dry run), then opens a pull request as you in the repository Flux applies the connector, or its namespace, from. The target comes from Flux only.
 
-    A refusal or a failure is an RFC 9457 problem whose `error` member carries a stable code: `invalid_request` (400; 422 for a body member the route does not take), `auth_required` (401), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409), `precondition_failed` and `repository_unavailable` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), `timeout` (504), `internal_error` (500).
+    A refusal or a failure is an RFC 9457 problem with a stable `code`: `invalid_request` (400; 422 for a body member the route does not take), `invalid_token` (401: only your own token, so get a new one), `forbidden` and `grant_required` (403), `not_found` (404), `gitops_owned` and `conflict` (409, also for a repository the GitHub App does not reach), `precondition_failed` (412), `request_too_large` (413), `namespace_not_served` (422), `unsupported` (501), `unavailable` (503), `timeout` (504), `internal_error` (500).
 
     The same operations are MCP tools on a listener of their own (through muster, `x_<server>_<tool>`; tool names in `x-mcp-tool`). The answers are the same JSON.
   title: connector-manager API

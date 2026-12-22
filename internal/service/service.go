@@ -42,6 +42,7 @@ import (
 	"github.com/giantswarm/connector-manager/internal/apperr"
 	"github.com/giantswarm/connector-manager/internal/connector"
 	"github.com/giantswarm/connector-manager/internal/gitops"
+	"github.com/giantswarm/connector-manager/internal/idtoken"
 	"github.com/giantswarm/connector-manager/internal/kube"
 )
 
@@ -188,7 +189,7 @@ func (s *Service) List(ctx context.Context, o organization.Owner) (*Listing, err
 	for _, namespace := range namespaces {
 		list, err := caller.Dynamic.Resource(connector.GVR).Namespace(namespace).List(ctx, metav1.ListOptions{LabelSelector: connector.NotPlatformServer})
 		if err != nil {
-			return nil, kubeError(err, "list connectors in "+namespace)
+			return nil, kubeError(ctx, err, "list connectors in "+namespace)
 		}
 		for i := range list.Items {
 			c, err := s.view(ctx, &list.Items[i])
@@ -327,7 +328,7 @@ func (s *Service) Create(ctx context.Context, w Write, spec connector.Spec, m co
 	}
 	written, err := caller.Dynamic.Resource(connector.GVR).Namespace(w.Namespace).Create(ctx, obj, metav1.CreateOptions{DryRun: s.dryRun(w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 	if err != nil {
-		return nil, kubeError(err, "create connector "+w.Namespace+"/"+w.Name)
+		return nil, kubeError(ctx, err, "create connector "+w.Namespace+"/"+w.Name)
 	}
 	if w.Mode == ModeCommit {
 		request.Write = connector.ForGit(obj)
@@ -521,7 +522,7 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		if err := retryStatusConflict(ctx, resource, stored, func(version string) error {
 			return resource.Delete(ctx, w.Name, metav1.DeleteOptions{DryRun: s.dryRun(*w), Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &version}})
 		}); err != nil {
-			return nil, kubeError(err, "delete connector "+w.Namespace+"/"+w.Name)
+			return nil, kubeError(ctx, err, "delete connector "+w.Namespace+"/"+w.Name)
 		}
 		if w.Mode == ModeCommit {
 			request.Remove = connector.ForGit(stored)
@@ -589,7 +590,7 @@ func (s *Service) modify(ctx context.Context, w *Write, tool, verb, title string
 		written, err = resource.Update(ctx, check, metav1.UpdateOptions{DryRun: s.dryRun(*w), FieldManager: fieldManager, FieldValidation: metav1.FieldValidationStrict})
 		return err
 	}); err != nil {
-		return nil, kubeError(err, what)
+		return nil, kubeError(ctx, err, what)
 	}
 	if w.Mode == ModeCommit {
 		request.Write = connector.ForGit(desired)
@@ -742,7 +743,7 @@ func connectorAccess(namespace, name, verb string) authorizer.AttributesRecord {
 // as agent-manager's do.
 func (s *Service) may(ctx context.Context, caller *kube.Clients, namespace, name, verb string) (*bool, error) {
 	allowed, err := s.allowed(ctx, caller, connectorAccess(namespace, name, verb))
-	if errors.Is(err, apperr.ErrAuthRequired) {
+	if errors.Is(err, apperr.ErrInvalidToken) {
 		return nil, err
 	}
 	if err != nil {
@@ -768,7 +769,7 @@ func (s *Service) allowed(ctx context.Context, caller *kube.Clients, attrs autho
 		return false, nil
 	}
 	if err != nil {
-		return false, kubeError(err, "review your access")
+		return false, kubeError(ctx, err, "review your access")
 	}
 	return true, nil
 }
@@ -780,7 +781,7 @@ func (s *Service) read(ctx context.Context, caller *kube.Clients, namespace, nam
 		return nil, fmt.Errorf("%w: connector %s/%s does not exist", apperr.ErrNotFound, namespace, name)
 	}
 	if err != nil {
-		return nil, kubeError(err, "read connector "+namespace+"/"+name)
+		return nil, kubeError(ctx, err, "read connector "+namespace+"/"+name)
 	}
 	return obj, nil
 }
@@ -817,12 +818,17 @@ func checkETag(w Write, stored *unstructured.Unstructured) error {
 }
 
 // kubeError classifies an API server's answer to a call made as the caller.
-// Its message stays: it is about the caller's own request.
-func kubeError(err error, what string) error {
+// Its message stays: it is about the caller's own request. A refused token is
+// the caller's only when the call carries their ID token; else it is
+// connector-manager's own.
+func kubeError(ctx context.Context, err error, what string) error {
 	var class error
 	switch {
 	case apierrors.IsUnauthorized(err):
-		class = apperr.ErrAuthRequired
+		if _, asCaller := idtoken.FromContext(ctx); !asCaller {
+			return fmt.Errorf("%w: %s: the API server refused connector-manager's own token: %v", apperr.ErrUnavailable, what, err)
+		}
+		class = apperr.ErrInvalidToken
 	case apierrors.IsForbidden(err):
 		class = apperr.ErrForbidden
 	case apierrors.IsNotFound(err):

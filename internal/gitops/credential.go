@@ -68,7 +68,7 @@ func (c *Committer) CredentialTarget(ctx context.Context, namespace, secret stri
 		return nil, err
 	}
 	if user == nil || user.Token == "" {
-		return nil, fmt.Errorf("%w: commit mode requires your GitHub authorization", apperr.ErrAuthRequired)
+		return nil, c.grantMissing()
 	}
 	remote, err := c.remote(user.Token)
 	if err != nil {

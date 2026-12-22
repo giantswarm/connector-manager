@@ -1052,12 +1052,10 @@ func TestEnvtestConnectors(t *testing.T) {
 			status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {ifMatch}})
 			assert.Equal(t, want.status, status, string(body))
 			var refusal struct {
-				Error struct {
-					Code string `json:"code"`
-				} `json:"error"`
+				Code string `json:"code"`
 			}
 			require.NoError(t, json.Unmarshal(body, &refusal), string(body))
-			assert.Equal(t, want.code, refusal.Error.Code, ifMatch)
+			assert.Equal(t, want.code, refusal.Code, ifMatch)
 		}
 		assert.Equal(t, "first", h.get(platformNS, "versioned").Object["spec"].(map[string]any)["description"], "a stale If-Match writes nothing")
 		status, body, _ = h.request("editor", http.MethodPatch, "/api/v1/connectors/versioned", map[string]any{"spec": second}, http.Header{"If-Match": {header.Get("ETag")}})
@@ -1067,12 +1065,10 @@ func TestEnvtestConnectors(t *testing.T) {
 		status, body, _ = h.request("editor", http.MethodPut, "/api/v1/connectors/versioned/approval", map[string]any{"approval": map[string]any{"rule": "Block"}}, http.Header{"If-Match": {header.Get("ETag")}})
 		assert.Equal(t, http.StatusPreconditionFailed, status, string(body))
 		var refusal struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
+			Code string `json:"code"`
 		}
 		require.NoError(t, json.Unmarshal(body, &refusal), string(body))
-		assert.Equal(t, "precondition_failed", refusal.Error.Code)
+		assert.Equal(t, "precondition_failed", refusal.Code)
 		assert.Equal(t, map[string]any{"rule": "Ask"}, h.approval(platformNS, "versioned"), "a stale If-Match writes no approval")
 		status, body, header = h.request("editor", http.MethodGet, "/api/v1/connectors/versioned", nil, nil)
 		require.Equal(t, http.StatusOK, status, string(body))
