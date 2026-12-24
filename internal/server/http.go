@@ -15,8 +15,8 @@ import (
 
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
+	"github.com/giantswarm/mcp-toolkit/telemetry/tracing"
 	mcpserver "github.com/mark3labs/mcp-go/server"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/giantswarm/connector-manager/internal/api"
@@ -121,16 +121,11 @@ func New(cfg Config, svc *service.Service, mcpSrv *mcpserver.MCPServer, log *slo
 func newHTTPServer(addr string, mux http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           otelhttp.NewHandler(mux, "connector-manager", otelhttp.WithFilter(traced)),
+		Handler:           tracing.HTTPHandler(mux, "connector-manager"),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      2 * time.Minute,
 		IdleTimeout:       120 * time.Second,
 	}
-}
-
-// traced leaves the kubelet probes out of the traces.
-func traced(r *http.Request) bool {
-	return r.URL.Path != "/healthz" && r.URL.Path != "/readyz"
 }
 
 // guard requires an authenticated person when OAuth is on.
